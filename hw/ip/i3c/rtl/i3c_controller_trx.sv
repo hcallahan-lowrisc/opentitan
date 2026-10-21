@@ -561,6 +561,20 @@ module i3c_controller_trx
     end
   end
 
+  // Direction (R/W bit) of the most recent Address Header; the ACK hand-off is required only ahead
+  // of an SDR Write.
+  logic addr_rnw_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) addr_rnw_q <= 1'b1;
+    else if (enable_i && req_starting) begin
+      unique case (trx_dreq_i.req)
+        CReqType_ArbAddr,
+        CReqType_Address: addr_rnw_q <= trx_dreq_i.wdata[DataWidth-8];
+        default: begin end
+      endcase
+    end
+  end
+
   logic arb_lost;
   // Take over responsibility for Actively holding SDA low (ACK).
   wire sdr_ack_handoff = &{(state_q == State_WAckClkLoSetupD), last_bit, phase_end};
@@ -1027,8 +1041,10 @@ module i3c_controller_trx
 
         State_WAckClkLoSetupD: begin
           // When preparing to start writing in push-pull mode, and we've observed an ACK from one
-          // or more targets, we must take over responsibility for driving SDA low.
-          if (last_bit & !sda_i[0]) sda_drv_d = push_pull();
+          // or more targets, we must take over responsibility for driving SDA low. This hand-off is
+          // for an SDR Write only (I3C Basic v1.2, section 4.3.2.3.1); ahead of a Read the Target
+          // drives the first data bit.
+          if (&{last_bit, !sda_i[0], !addr_rnw_q}) sda_drv_d = push_pull();
         end
 
         State_ClkLoAwaitD: begin
