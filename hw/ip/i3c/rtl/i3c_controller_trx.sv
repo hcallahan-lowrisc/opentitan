@@ -125,6 +125,7 @@ module i3c_controller_trx
     State_RepStartHiD     = 7'b00100_1_0,
     State_RepStartHiC     = 7'b00011_1_1,
     State_RepStartLoD     = 7'b00100_1_1,
+    State_RepStartLoC     = 7'b10100_1_0,
     State_StallClkLo      = 7'b11000_1_0,  // Controller can stall the bus for a while with SCL low,
     State_StallClkHi      = 7'b11000_1_1,  // or high (S/Sr with SDA low, but SDA still high).
 
@@ -360,10 +361,18 @@ module i3c_controller_trx
                                  (addr_req || |bit_idx);
   end
 
+  // A Repeated START followed by an Address Header completes only once SCL has fallen, in
+  // `State_RepStartLoC`, so that SDA does not change whilst SCL is high.
+  wire rep_start_addr = trx_dvalid_i & (trx_dreq_i.req == CReqType_Address);
+  // The Address may arrive only once the Repeated START has completed, whilst SCL is held high in
+  // `State_StallClkHi`; SCL must then fall in `State_RepStartLoC` before its first bit too.
+  wire stall_addr = (state_q == State_StallClkHi) & rep_start_addr;
+
   wire tx_advance = |{state_q == State_ClkHiHoldD && ddr_mode,
                       state_q == State_ClkLoHoldD,
                       state_q == State_Start,
-                      state_q == State_RepStartLoD,
+                      state_q == State_RepStartLoD && !rep_start_addr,
+                      state_q == State_RepStartLoC,
                       state_q == State_AddrClkLoHoldD,
                       state_q == State_ArbClkLoIdle &&
                         |{req_q.req == CReqType_ArbAddr,              // Arbitrable Address.
@@ -415,7 +424,8 @@ module i3c_controller_trx
   wire restarting = &{phase_end, state_q inside {State_RepStart, State_RepStartHiD}};
   // A request is accepted immediately if we were stalled awaiting instruction, so qualification
   // with `phase_end` is not required.
-  wire resuming   = &{state_q inside {State_StallClkLo, State_StallClkHi}, trx_dvalid_i};
+  wire resuming   = &{state_q inside {State_StallClkLo, State_StallClkHi}, trx_dvalid_i,
+                      !stall_addr};
   // We must lower SDA before we can raise it for STOP signaling.
   wire pre_stop   = &{phase_end, state_q == State_PreStop};
   // STOP signaling; SDA raised but SCL still driven low.
@@ -505,7 +515,7 @@ module i3c_controller_trx
       State_Stop,
       State_StallClkLo,
       State_StallClkHi,
-      State_RepStartLoD,
+      State_RepStartLoC,
       State_ArbClkLoIdle,
       State_AddrClkLoHoldD,
       State_ClkLoHoldD,
@@ -517,6 +527,7 @@ module i3c_controller_trx
       State_PatternLoD,
       State_PatternHoldD,
       State_PatternSrDone: bit_done = phase_end;
+      State_RepStartLoD:   bit_done = phase_end & !rep_start_addr;
       default: begin end
     endcase
   end
@@ -741,11 +752,11 @@ module i3c_controller_trx
       // --- Idle, StallClkLo/Hi and Direct Driving persist until another request is received. ---
       State_Idle,
       State_StallClkLo,
-      State_StallClkHi,
       State_ClkLoDirDrv,
       State_ClkLoPPDirDrv,
       State_ClkHiDirDrv,
       State_ClkHiPPDirDrv:    state_d = state_next_req;
+      State_StallClkHi:       state_d = stall_addr ? State_RepStartLoC : state_next_req;
       // --- Activation after Reset ---
       State_Reset:            state_d = State_Idle;  // Enables SCL push-pull driver.
       // --- Reporting of Status/Error response to the Controller core ---
@@ -792,7 +803,10 @@ module i3c_controller_trx
       State_RepStart:         state_d = State_RepStartHiD;
       State_RepStartHiD:      state_d = State_RepStartHiC;
       State_RepStartHiC:      state_d = State_RepStartLoD;
-      State_RepStartLoD:      state_d = targ_reset ? State_Stop : state_next_req;
+      State_RepStartLoD:      state_d = targ_reset     ? State_Stop :
+                                        rep_start_addr ? State_RepStartLoC : state_next_req;
+      // SDA remains low until after SCL has fallen.
+      State_RepStartLoC:      state_d = state_next_req;
       // --- SDR STOP ---
       State_PreStop:          state_d = State_Stop;
       State_Stop:             state_d = State_Idle;
@@ -834,7 +848,8 @@ module i3c_controller_trx
       unique case (state_q)
         State_Idle:            phase_cycles = tcas;
         State_Start:           phase_cycles = targ_resetting ? DefTmCyc : trx_dreq_i.tm.tcls;
-        State_RepStartLoD:     phase_cycles = 'b0;
+        // SCL low after Repeated START, ahead of an Address (`State_RepStartLoC`).
+        State_RepStartLoD:     phase_cycles = rep_start_addr ? DefTmCyc : 'b0;
         // SCL low, setup/await data...SCL high next.
         State_ArbClkLoSetupD,
         State_AddrClkLoSetupD,
@@ -855,9 +870,10 @@ module i3c_controller_trx
         State_AddrClkLoHoldD,
         State_ClkLoHoldD,
         State_ClkLoSampleD:    phase_cycles = req_q.tm.tcls;
-        // Stall states shall be exited as soon as possible.
+        // Stall states shall be exited as soon as possible, except that SCL must be low for a
+        // while ahead of an Address that arrives after Repeated START (`State_RepStartLoC`).
+        State_StallClkHi:      phase_cycles = stall_addr ? DefTmCyc : 'b0;
         State_StallClkLo,
-        State_StallClkHi,
         // Direct-driving of pins under software control; collect new state from FSM on each cycle.
         State_ClkLoDirDrv,
         State_ClkHiDirDrv,
@@ -1082,11 +1098,10 @@ module i3c_controller_trx
         State_Stop: sda_drv_d = pull_up();
         State_PatternSrDone: sda_drv_d = pull_up();
 
-        State_RepStartLoD: begin
-          if (!targ_reset) begin
-            sda_drv_d = (state_next_req == State_AddrClkLoSetupD) ? push_pull() : open_drain();
-          end
-        end
+        // Ahead of an Address, SDA may change only once SCL is low (in `State_RepStartLoC`),
+        // because a rising edge whilst SCL is high would be a STOP.
+        State_RepStartLoD: if (!targ_reset && !rep_start_addr) sda_drv_d = open_drain();
+        State_RepStartLoC: if (state_next_req == State_AddrClkLoSetupD) sda_drv_d = push_pull();
 
         // These states do not change the state of the driver enables and must be listed
         // explicitly.
