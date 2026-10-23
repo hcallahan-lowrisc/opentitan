@@ -588,6 +588,7 @@ module i3c_controller_fsm
   logic i3c_first;
 
   logic hj_crr_captured;
+  logic ibi_capt_crr_hj;
 
   // Next state for `CmdDecode` when successful, because it's a bit more involved.
   i3c_ctrl_fsm_state_e dec_state_d;
@@ -698,9 +699,11 @@ module i3c_controller_fsm
       WaitDAckb: proceed = trx_avalid_i;  // Arbitration information available.
 
       // Controller Role Requests. TODO(#31308): No support for CRR presently.
-      CRR:       proceed = hj_crr_captured;
+      // - a rejected request produces no IBI Status Descriptor unless software asked to be
+      //   notified (`IBI_NOTIFY_CTRL`), so there is then nothing to wait for.
+      CRR:       proceed = hj_crr_captured | !ibi_capt_crr_hj;
       // Hot-Join Requests.
-      HotJoin:   proceed = hj_crr_captured;
+      HotJoin:   proceed = hj_crr_captured | !ibi_capt_crr_hj;
 
       // In-Band Interrupt reception.
       IBICheck:  proceed = 1'b1;
@@ -1499,7 +1502,6 @@ module i3c_controller_fsm
   logic ibi_segmax;  // Does the current write terminate the IBI Data Segment?
 
   // Software may request notification when an IBI, CRR or HJ is rejected by the Controller.
-  logic ibi_capt_crr_hj;
   always_comb begin
     unique case (state_q)
       // Hot-Join and CRR carry no data bytes and are transient states.
