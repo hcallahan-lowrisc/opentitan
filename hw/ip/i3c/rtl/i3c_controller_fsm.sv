@@ -568,6 +568,7 @@ module i3c_controller_fsm
     logic       dec_err;   // Error returned from command decoding?
     logic       dec_abt;   // Abort handling?
     logic       nack_det;  // Too many NACK responses to command?
+    logic       icc;       // Internal Control command; no transfer response to await.
     logic       wroc;      // Write Response on Completion.
     logic       rnw;       // Read not Write.
     logic [3:0] tid;       // Transaction ID from the Command Descriptor.
@@ -1115,11 +1116,16 @@ module i3c_controller_fsm
                           ~|cmd_state.retry_cnt || !nacked,  // Retries in response to Nack.
                             trx_dready_i};                   // State transition (see above).
   wire cmd_trans_done = phase_complete & ~|cmd_state.reps_left;  // Iteration within CCC commands.
+  // - An Internal Control command is complete once decoded, if it only modifies the Controller
+  //   state, or once the transceiver takes up the Target Reset Pattern.
+  wire icc_done = (trans_type == TransType_CmdDesc) &
+                 |{&{state_q == CmdDecode, cmd_attrs.attr == CmdAttr_InternalCtrl, state_d == Idle},
+                   (state_q == TargRst) & trx_dready_i};
   // - Any transfer such as an IBI request that does involve a Command Descriptor shall be excluded.
   // - Note: this _does_ include non-HCI sources, however.
   assign cmd_complete = (trans_type == TransType_CmdDesc) &
                        |{cmd_trans_done,
-                        (state_q == TargRst) & trx_dready_i,  // Target Reset internal command.
+                        icc_done,                        // Internal Control command.
                         (state_q == CmdDecErr),          // Command rejected during decoding.
                         (state_q == CmdDecAbt)};         // Command rejected during Abort handling.
 
@@ -1410,7 +1416,8 @@ module i3c_controller_fsm
                                          rsp_received & !rsp_success,   // All errors are posted.
                                          rsp_info.dec_err,              // From command decode.
                                          rsp_info.dec_abt,              // From command aborting.
-                                         rsp_info.nack_det};            // From command execution.
+                                         rsp_info.nack_det,             // From command execution.
+                                         rsp_info.icc};                 // Internal Control command.
   // Responses may be dropped for a couple of reasons:
   // - Write transfer succeeded and `WROC` was not set.
   // - Transfer was internally generated (Polling, DISEC or Auto-Command).
@@ -1422,7 +1429,8 @@ module i3c_controller_fsm
   // Response status being posted.
   assign rsp_status = rsp_info.dec_abt  ? ErrStatus_HCAborted    :
                       rsp_info.dec_err  ? ErrStatus_NotSupported :
-                      rsp_info.nack_det ? ErrStatus_NACK         : trx_rsp_i.err_status;
+                      rsp_info.nack_det ? ErrStatus_NACK         :
+                      rsp_info.icc      ? ErrStatus_SUCCESS      : trx_rsp_i.err_status;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -1466,15 +1474,18 @@ module i3c_controller_fsm
     // Is this acknowledgement for the Arbitrable I3C Broadcast Address of a Private SDR transfer?
     bcst_priv = &{cmd_attrs.addr_bcst, ~cmd_attrs.is_ccc, ~cmd_attrs.ddr};
 
-    if (|{cmd_acked & final_phase & ~bcst_priv, dec_err1, dec_abt, dec_err2, cmd_nack_excess}) begin
+    if (|{cmd_acked & final_phase & ~bcst_priv, dec_err1, dec_abt, dec_err2, cmd_nack_excess,
+          icc_done}) begin
       rsp_next.pending  = 1'b1;
       rsp_next.dec_err  = dec_err1 | (dec_err2 & ~dec_abt);
       rsp_next.dec_abt  = dec_abt & ~dec_err1;
       rsp_next.nack_det = cmd_nack_excess;
+      // An Internal Control command has no WROC field and is always answered.
+      rsp_next.icc      = icc_done;
       // Write Response On Completion; Response Status required?
       // - responses are optional only for successful write transfers.
-      rsp_next.wroc     = cmd_attrs.wroc | cmd_attrs.rnw;
-      rsp_next.rnw      = cmd_attrs.rnw;  // Read not Write transfer.
+      rsp_next.wroc     = cmd_attrs.wroc | cmd_attrs.rnw | icc_done;
+      rsp_next.rnw      = cmd_attrs.rnw & ~icc_done;  // Read not Write transfer.
       rsp_next.tid      = cmd_attrs.tid;  // Transaction ID from the Command Descriptor.
     end
   end
