@@ -316,6 +316,8 @@ module i3c_controller_fsm
   // Using the CCC details, rather than the `attr` field, allows the Host driver to construct ENTDAA
   // commands directly from Regular Transfer descriptors.
   wire cmd_is_entdaa     = (cmd_attrs.is_ccc && cmd_attrs.ccc == ENTDAA);
+  // A NACK of the I3C Broadcast Address is Error Type CE2, except in the ENTDAA read phase.
+  wire nack_is_ce2       = cmd_attrs.addr_bcst & !(cmd_is_entdaa & cmd_attrs.rnw);
 
   // Device Address Table entry.
   // - a single command descriptor may involve the reading and use of multiple DAT entries.
@@ -806,7 +808,10 @@ module i3c_controller_fsm
       CmdAddr:  state_d = WaitAckb;
 
       // Awaiting Ack/Nack from the Target/Group.
-      WaitAckb: state_d =        trx_arb_i.nack ? StopSDR  :
+      // - no ACK to 7'h7E (Error Type CE2) calls for the HDR Exit Pattern ahead of the STOP, to
+      //   recover any Target that missed an earlier HDR Exit (I3C Basic v1.2, section 4.3.8.2.3).
+      //   The NACK that ends an ENTDAA read phase is not an error (section 4.3.4.2).
+      WaitAckb: state_d =        trx_arb_i.nack ? (nack_is_ce2 ? ExitHDR : StopSDR) :
                             cmd_state.ccc_phase ? CCCFrame :
                     (cmd_attrs.ddr & !curr_ddr) ? EnterDDR :
                 // Start of ENTDAA read phase?
