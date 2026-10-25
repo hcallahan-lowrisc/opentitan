@@ -556,9 +556,14 @@ module i3c_controller_trx
   assign unit_end = last_bit & bit_done;
 
   // Accept a new request upon completion of the current unit.
+  // - not at the end of a STOP: the bus is then free, so the next request must wait in Idle, where
+  //   `starting` signals the START (or the Target Reset Pattern) ahead of it.
+  // - a STOP request is still accepted there, and does nothing: the Target Reset sequence signals
+  //   its own Sr and STOP from the TargetReset request, and then the FSM asks for a STOP too.
+  wire defer_after_stop = (state_q == State_Stop) & (trx_dreq_i.req != CReqType_SDRStop);
   assign trx_dready_o = |{starting,
                           resuming,
-                          req_ending,
+                          req_ending & !defer_after_stop,
                           leave_hdr_sr,
                           leave_hdr_exit,
                           leave_targ_rst};
