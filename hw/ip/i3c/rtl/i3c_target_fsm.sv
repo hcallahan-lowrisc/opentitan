@@ -672,6 +672,14 @@ module i3c_target_fsm
 
   assign ccc_tx_start = &{trx_rvalid_i, trx_rxd_i.sr, ccc_rd_prefetch};
 
+  //always_ff @(posedge clk_i or negedge rst_ni) begin
+  //  if (!rst_ni) txc_toggle_o <= 1'b0;
+  //  else if (&{state_q == CCC_Tx, ccc_req.en, txc_toggle_i == txc_toggle_o,
+  //             ccc_rsp.req_cvalid}) begin
+  //    txc_toggle_o <= !txc_toggle_o;
+  //  end
+  //end
+
   // Construction of request to the CCC handling.
   always_comb begin : drv_ccc_req
     ccc_req = 'b0;
