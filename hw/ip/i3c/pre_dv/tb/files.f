@@ -90,8 +90,8 @@ ${RTL}/i3c_clock_inv_en.sv
 ${RTL}/i3c_clock_buf_en.sv
 ${RTL}/i3c_cmd_decode.sv
 // TODO: --- These have been dropped in the more recent Controller work. ---
-${RTL}/i3c_ctrl_ccc_pkg.sv
-${RTL}/i3c_controller_ccc.sv
+//${RTL}/i3c_ctrl_ccc_pkg.sv
+//${RTL}/i3c_controller_ccc.sv
 // TODO: --- Drop the above files. ---
 ${RTL}/i3c_controller.sv
 ${RTL}/i3c_controller_fsm.sv
