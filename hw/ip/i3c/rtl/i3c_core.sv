@@ -419,6 +419,14 @@ module i3c_core
   // Controller Error counting (CE[3:0], Table 44).
   logic [3:0] ctrl_error;
 
+  // Controller polling of Targets:
+  // - for Passive Hot-Join Targets, and
+  // - for detecting unexpected disconnections.
+  logic ctrl_poll_now;
+
+  // Controller Heart Beat signal.
+  logic ctrl_heart_beat;
+
   // Controller core.
   i3c_controller #(
     .ClkFreq        (ClkFreq),
@@ -452,6 +460,9 @@ module i3c_core
     .ac_current_own_o  (ac_current_own),
     .dct_idx_o         (dct_idx),
     .hc_control_o      (hw2reg_o.hc_control),
+
+    // Heart beat signal from the Controller core.
+    .heart_beat_o      (ctrl_heart_beat),
 
     // Command Queue access.
     .cmd_desc_rready_o (fifo_in[FIFO_CmdQ].rready),
@@ -529,6 +540,9 @@ module i3c_core
     // Timing parameters; target- and transfer-invariant.
     .tcas_d2_o         (ctrl_tcas_d2),
     .tcbp_d2_o         (ctrl_tcbp_d2),
+
+    // Polling of Targets; Passive Hot-Join and unexpected disconnections.
+    .poll_now_i        (ctrl_poll_now),
 
     // Retrying of NACKed commands.
     .cmd_nacked_o      (ctrl_cmd_nacked),
@@ -781,6 +795,9 @@ module i3c_core
   logic [6:0] targ_trx_te;
   logic [6:0] targ_error;
 
+  // Target Heart Beat signal.
+  logic targ_heart_beat;
+
   // The Asynchronous Event Queue also has a queue-specific reset under software control.
   logic async_evt_rst;
   assign async_evt_rst = reg2hw_i.targ_async_evt_control.queue_reset.qe
@@ -870,6 +887,9 @@ module i3c_core
     .vend_test_mode_o     (hw2reg_o.targ_status.vtm.d),
     .protocol_error_o     (hw2reg_o.targ_status.protocol_error.d),
     .hj_request_clear_o   (hw2reg_o.targ_control.hj_request.de),
+
+    // Heart beat signal from the Target core.
+    .heart_beat_o         (targ_heart_beat),
 
     // Interrupts to the TTI.
     .intr_o               (targ_interrupts),
@@ -1617,11 +1637,8 @@ module i3c_core
   );
 
   // TODO(#31304):Placeholder timer signals on the Controller side.
-  wire ctrl_heart_beat = 1'b1;
   logic dead_ctrl;
-  logic ctrl_poll_now;
   // TODO(#31337):Placeholder timer signals on the Target side.
-  wire targ_heart_beat = 1'b1;
   wire targ_ibi_nacked = 1'b1;
   logic dead_targ;
   logic targ_ibi_retry;
@@ -2463,7 +2480,7 @@ module i3c_core
   assign unused_hci_addr = ^bufq_addr_i[TL_HCI][3:2];
   // - TODO(#31333): timers whose outputs are not yet routed to the core logic.
   logic unused_timers;
-  assign unused_timers = ^{read_stalled, te0_recov, ctrl_poll_now, targ_ibi_retry};
+  assign unused_timers = ^{read_stalled, te0_recov, targ_ibi_retry};
   // - TODO(#31307): these timers need associated interrupts to inform software drivers.
   logic unused_timers_dead;
   assign unused_timers_dead = ^{dead_ctrl, dead_targ};
