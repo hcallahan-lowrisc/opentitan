@@ -2380,7 +2380,6 @@ module i3c_core
     reg2hw_i.ibi_notify_ctrl.reinit, reg2hw_i.intr_force.reinit,
     reg2hw_i.intr_signal_enable.reinit, reg2hw_i.intr_status.reinit,
     reg2hw_i.intr_status_enable.reinit, reg2hw_i.mx_error_counters.q,
-    reg2hw_i.bus_control.passive_poll_en.q, reg2hw_i.bus_control.poll_fm_timing.q,
     reg2hw_i.bus_control.reinit, reg2hw_i.phy_config.reinit,
     reg2hw_i.pio_intr_force.reinit,
     reg2hw_i.pio_control.reinit, reg2hw_i.pio_intr_signal_enable.reinit,
