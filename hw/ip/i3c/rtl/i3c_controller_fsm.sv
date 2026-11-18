@@ -484,6 +484,7 @@ module i3c_controller_fsm
                           hotjoin_req | cr_role_req};  // 0 = INT, 1 = CR.
       end else if (cmd_source == CmdSrc_DISEC) begin
         // As soon as we've started an attempt, ensure that the `pending` indicator is cleared.
+        // - this follows a repeated start, so we cannot lose arbitration.
         disec_pending <= 1'b0;
       end
       // Capture the DAT index that produced the hit; we shall need this to read the full DAT entry.
@@ -500,6 +501,7 @@ module i3c_controller_fsm
         autocmd_separate <= hc_control_i.autocmd_data_rpt.d;  // hwext, so use `d`.
       end else if (cmd_source == CmdSrc_AutoCmd) begin
         // As soon as we've started an attempt, ensure that the `pending` indicator is cleared.
+        // - this follows a repeated start, so we cannot lose arbitration.
         autocmd_pending <= 1'b0;
       end
     end
@@ -680,6 +682,7 @@ module i3c_controller_fsm
       TxDAddr,
       TxCRC,
       RxCRC:     proceed = trx_dready_i;  // Transceiver has accepted the request.
+      RxWait:    proceed = trx_rdvalid_i | trx_rvalid_i;  // Await data or transfer result.
 
       WaitArb,
       WaitAckb,
@@ -728,11 +731,6 @@ module i3c_controller_fsm
       // --- No activity; can disconnect and disable the Controller logic ---
       Inactive:     state_d = Idle;
       // --- Bus is idle; a command may be available but still awaiting a retry ---
-      //
-      // TODO(#31304): we should perform some form of access periodically in order that Targets
-      // performing passive Hot-Join receive attention.
-      // We also need to report stall conditions here in the event that we're waiting for another
-      // command having not received a TOC, and avoid leaving the bus in HDR-DDR mode for too long.
       Idle:         state_d = direct_drive ? DirectDrv :
                                disable_now ? Inactive  :
                                 cmd_reject ? CmdDecErr :
@@ -740,8 +738,10 @@ module i3c_controller_fsm
                               cmd_dispatch ? CmdBegin  :
                              start_request ? StartSDR
                                            : CmdBegin;  // Polling Targets has lowest priority.
+
       // TODO(#31304): We shall need to abandon all hope of another command descriptor at some
-      // point.
+      // point; report stall conditions here in the event that we're waiting for another command
+      // having not received a TOC, and avoid leaving the bus in HDR-DDR mode for too long.
       Continue:     state_d = CmdBegin;
 
       // --- Controller Role and Hot-Join Requests ---
@@ -807,7 +807,8 @@ module i3c_controller_fsm
       // TODO(#31304): Ensure that we send HC_ABORTED response with an appropriate data length.
       TxData:   state_d = (data_last | cmd_hci.aborting) ? (cmd_attrs.ddr ? TxCRC : phsend_state_d)
                                                          : TxData;
-      RxData:   state_d = (data_last | cmd_hci.aborting) ? (cmd_attrs.ddr ? RxCRC : phsend_state_d)
+      RxData,  // TODO: RxWait causes a slight throughput loss; reconsider this.
+      RxWait:   state_d = (data_last | cmd_hci.aborting) ? (cmd_attrs.ddr ? RxCRC : phsend_state_d)
                                                          : RxData;
       // ENTDAA Read phase.
       // - read device characteristics using Open Drain signaling; no T bits.
@@ -1569,6 +1570,7 @@ module i3c_controller_fsm
   wire ibi_stat_accepted = ibi_stat_wvalid_o & ibi_stat_wready_i;
 
   // Response available to IBI Payload collection?
+  // TODO: This depends on Auto-Command and coalescing behavior now.
   wire ibi_response = (state_q == IBIRxWait) & trx_rvalid_i;  // Single-cycle assertion.
 
   // Capturing an IBI Status Descriptor?
@@ -1703,7 +1705,8 @@ module i3c_controller_fsm
       StopSDR:   bcl_tfr_ststat_o = BCLState_Stop;
       CmdWord:   bcl_tfr_ststat_o = BCLState_HDR;
       TxData:    bcl_tfr_ststat_o = BCLState_Wr;
-      RxData:    bcl_tfr_ststat_o = BCLState_Rd;
+      RxData,
+      RxWait:    bcl_tfr_ststat_o = BCLState_Rd;
       CmdAddr:   bcl_tfr_ststat_o = cmd_attrs.addr_bcst ? (cmd_attrs.rnw ? BCLState_BcastRead
                                                                          : BCLState_BcastWrite)
                                                         : BCLState_Addr;
