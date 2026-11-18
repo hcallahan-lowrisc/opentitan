@@ -80,6 +80,7 @@ package i3c_controller_pkg;
     TxData,     // Moving data from Tx Buffer to Transceiver logic.
     TxCRC,      // Sending HDR-DDR CRC Word.
     RxData,     // Requesting read operations of the Transceiver logic.
+    RxWait,     // Await read data or transfer result from the Transceiver logic.
     RxCRC,      // Receiving HDR-DDR CRC Word.
     RxDChar,    // Receiving device characteristics (ENTDAA).
     TxDAddr,    // Sending Dynamic Address (ENTDAA).

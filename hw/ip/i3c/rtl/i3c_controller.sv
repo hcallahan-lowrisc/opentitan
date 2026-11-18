@@ -184,6 +184,7 @@ module i3c_controller
   // Controller-global state (Disabled, Suspended|Halted, Aborted, Running...)
   logic enabled;
   logic aborted;           // Acknowledgement by the FSM of the Abort request.
+  logic transfer_failed;   // An error occurred during an I3C bus transfer.
   logic transfer_aborted;  // One or more transfers had to be aborted in handling the request.
   // Is the Controller FSM inactive; nothing in progress?
   logic inactive;
@@ -272,6 +273,7 @@ module i3c_controller
     .inactive_o        (inactive),
     .suspending_o      (suspending),
     .aborted_o         (aborted),
+    .transfer_failed_o (transfer_failed),
     .transfer_aborted_o(transfer_aborted),
 
     // Heart beat signal.
@@ -486,9 +488,7 @@ module i3c_controller
     // FIFO-state threshold interrupt signals.
     // Note: These threshold values are programmed as entry counts; for the Command Queue an entry
     //       is equivalent to 2 DWORDs.
-    // TODO(#31305): Transfer errors and aborts are not yet properly reported here; placeholder
-    // drivers.
-    intr_pio_o.transfer_err    = suspending;
+    intr_pio_o.transfer_err    = transfer_failed;
     intr_pio_o.transfer_abort  = transfer_aborted;
     intr_pio_o.resp_ready      = |reg2hw_i.queue_thld_ctrl.resp_buf_thld.q &&  // Field valid?
                                  (32'(rsp_desc_wused_i) >= 32'(resp_buf_thld));

@@ -41,6 +41,7 @@ module i3c_controller_fsm
   output                      inactive_o,
   output                      suspending_o,
   output                      aborted_o,           // Abort request handled.
+  output                      transfer_failed_o,   // Transfer encountered an error.
   output                      transfer_aborted_o,  // One or more transfers aborted.
 
   // Heart beat signal.
@@ -489,6 +490,7 @@ module i3c_controller_fsm
                           hotjoin_req | cr_role_req};  // 0 = INT, 1 = CR.
       end else if (cmd_source == CmdSrc_DISEC) begin
         // As soon as we've started an attempt, ensure that the `pending` indicator is cleared.
+        // - this follows a repeated start, so we cannot lose arbitration.
         disec_pending <= 1'b0;
       end
       // Capture the DAT index that produced the hit; we shall need this to read the full DAT entry.
@@ -505,6 +507,7 @@ module i3c_controller_fsm
         autocmd_separate <= hc_control_i.autocmd_data_rpt.d;  // hwext, so use `d`.
       end else if (cmd_source == CmdSrc_AutoCmd) begin
         // As soon as we've started an attempt, ensure that the `pending` indicator is cleared.
+        // - this follows a repeated start, so we cannot lose arbitration.
         autocmd_pending <= 1'b0;
       end
     end
@@ -583,6 +586,10 @@ module i3c_controller_fsm
 
   // Just posted in this clock cycle; allow Command processing to proceed a cycle earlier.
   logic rsp_posted;
+  // Post a response in this cycle?
+  logic rsp_post;
+  // The response status to be posted; ErrStatus_SUCCESS indicates succesful completion.
+  i3c_err_status_e rsp_status;
 
   // First transmission of I3C Broadcast Address Header?
   //
@@ -648,6 +655,8 @@ module i3c_controller_fsm
   always_comb begin
     proceed = 1'b0;
     unique case (state_q)
+      // TODO(#31304): We should perhaps wait here for Bus Available or even Bus Idle condition,
+      // rather than assume it is safe for us to start up and take control of the I3C bus?
       Inactive: proceed = 1'b1;  // Transition to Idle only occurs when enabled.
       // We leave the Idle state because command(s) are pending, or because the transceiver has
       // notified us of the Start request of one or more Target(s).
@@ -685,6 +694,7 @@ module i3c_controller_fsm
       TxDAddr,
       TxCRC,
       RxCRC:     proceed = trx_dready_i;  // Transceiver has accepted the request.
+      RxWait:    proceed = trx_rdvalid_i | trx_rvalid_i;  // Await data or transfer result.
 
       WaitArb,
       WaitAckb,
@@ -733,11 +743,6 @@ module i3c_controller_fsm
       // --- No activity; can disconnect and disable the Controller logic ---
       Inactive:     state_d = Idle;
       // --- Bus is idle; a command may be available but still awaiting a retry ---
-      //
-      // TODO(#31304): we should perform some form of access periodically in order that Targets
-      // performing passive Hot-Join receive attention.
-      // We also need to report stall conditions here in the event that we're waiting for another
-      // command having not received a TOC, and avoid leaving the bus in HDR-DDR mode for too long.
       Idle:         state_d = direct_drive ? DirectDrv :
                                disable_now ? Inactive  :
                                 cmd_reject ? CmdDecErr :
@@ -745,8 +750,10 @@ module i3c_controller_fsm
                               cmd_dispatch ? CmdBegin  :
                              start_request ? StartSDR
                                            : CmdBegin;  // Polling Targets has lowest priority.
+
       // TODO(#31304): We shall need to abandon all hope of another command descriptor at some
-      // point.
+      // point; report stall conditions here in the event that we're waiting for another command
+      // having not received a TOC, and avoid leaving the bus in HDR-DDR mode for too long.
       Continue:     state_d = CmdBegin;
 
       // --- Controller Role and Hot-Join Requests ---
@@ -812,7 +819,8 @@ module i3c_controller_fsm
       // TODO(#31304): Ensure that we send HC_ABORTED response with an appropriate data length.
       TxData:   state_d = (data_last | cmd_hci.aborting) ? (cmd_attrs.ddr ? TxCRC : phsend_state_d)
                                                          : TxData;
-      RxData:   state_d = (data_last | cmd_hci.aborting) ? (cmd_attrs.ddr ? RxCRC : phsend_state_d)
+      RxData,  // TODO: RxWait causes a slight throughput loss; reconsider this.
+      RxWait:   state_d = (data_last | cmd_hci.aborting) ? (cmd_attrs.ddr ? RxCRC : phsend_state_d)
                                                          : RxData;
       // ENTDAA Read phase.
       // - read device characteristics using Open Drain signaling; no T bits.
@@ -866,12 +874,14 @@ module i3c_controller_fsm
   // completely ceases operation including servicing of In-Band Interrupt requests.
   assign aborted_o = (state_q == Aborted);
 
-  // TODO(#31304): We do, however, need to respond more promptly to `Aborting` in a few states such
-  // as part-way through handling an Address Assignment command. HCI 6.5.6 seems to indicate that
-  //` transfer_aborted_o` shall be asserted only when actually reporting `HC_ABORTED` in one or
-  // more Response Descriptors. Also, note that there are _two_ abort mechanisms(!); HC_CONTROL and
-  // PIO_CONTROL.
-  assign transfer_aborted_o = (gstate_i == GState_Aborting) & aborted_o;
+  // Assert `TRANSFER_ERR` interrupt status when any transfer encounters an I3C error.
+  assign transfer_failed_o = rsp_post & (rsp_status inside {ErrStatus_CRC,   ErrStatus_Parity,
+                                                            ErrStatus_Frame, ErrStatus_AddrHeader});
+
+  // Assert `TRANSFER_ABORT` interrupt status when any transfer is aborted (HCI 6.5.6).
+  // TODO(#31304): This should probably be asserted once per abort request even if it leads to
+  // multiple command descriptors/phases being aborted).
+  assign transfer_aborted_o = rsp_post & (rsp_status == ErrStatus_HCAborted);
 
   // Not every command processed requires a read from the DAT, and additionally some of the DAT
   // reads are performed by the DAT cache rather than the FSM itself.
@@ -910,15 +920,15 @@ module i3c_controller_fsm
     end else if (enable_i) begin
       if (proceed) begin  // The progress of the state machine is conditional.
         unique case (state_q)
-          // Proceeding from Idle state to CmdBegin means we have a command available to be
+          // Proceeding from `Idle` (no transfer in progress) or `Continue` (awaiting command
+          // descriptor for the next phase) to `CmdBegin` means we have a command available to be
           // processed, even if we are merely rejecting it with an error.
-          // TODO(#31304): We surely want to augment Idle with a `Continue` state.
-          Idle: begin
+          Idle, Continue: begin
             // Did we initiate this transfer?
             cmd_hci.available <= cmd_dispatch;
             trans_type        <= (cmd_dispatch | ~start_request) ? TransType_CmdDesc
                                                                  : TransType_Intr;
-            cmd_source <= cmd_dispatch ? CmdSrc_HCI : CmdSrc_Poll;
+            cmd_source        <= cmd_dispatch ? CmdSrc_HCI : CmdSrc_Poll;
           end
           // DAT entry must be captured immediately (see `dat_re_q` below).
           // - note that we also wait here until the result from the previous command has been
@@ -1071,7 +1081,7 @@ module i3c_controller_fsm
       dat_re_q <= dat_re_o;
 
       // Abort handling.
-      if (ctrl_abt_now) cmd_hci.aborting <= 1'b1;
+      if (abort_now) cmd_hci.aborting <= 1'b1;
       else if (ctrl_abt_clr & (state_q == Aborted)) cmd_hci.aborting <= 1'b0;
     end
   end
@@ -1387,11 +1397,11 @@ module i3c_controller_fsm
   // - do not create a response for an IBI payload read.
   wire rsp_received = (cmd_state.rx_dest == RxDest_Buf) & trx_rvalid_i;
   wire rsp_success = (trx_rsp_i.err_status == ErrStatus_SUCCESS);
-  wire rsp_post = rsp_info.pending & |{rsp_received & rsp_info.wroc,  // From transceiver.
-                                       rsp_received & !rsp_success,   // All errors are posted.
-                                       rsp_info.dec_err,              // From command decode.
-                                       rsp_info.dec_abt,              // From command aborting.
-                                       rsp_info.nack_det};            // From command execution.
+  assign rsp_post = rsp_info.pending & |{rsp_received & rsp_info.wroc,  // From transceiver.
+                                         rsp_received & !rsp_success,   // All errors are posted.
+                                         rsp_info.dec_err,              // From command decode.
+                                         rsp_info.dec_abt,              // From command aborting.
+                                         rsp_info.nack_det};            // From command execution.
   // Responses may be dropped for a couple of reasons:
   // - Write transfer succeeded and `WROC` was not set.
   // - Transfer was internally generated (Polling, DISEC or Auto-Command).
@@ -1399,6 +1409,11 @@ module i3c_controller_fsm
                     (rsp_success & !rsp_info.wroc) | (cmd_state.rx_dest != RxDest_Buf)};
 
   assign rsp_posted = rsp_desc_wvalid_o & rsp_desc_wready_i;
+
+  // Response status being posted.
+  assign rsp_status = rsp_info.dec_abt  ? ErrStatus_HCAborted    :
+                      rsp_info.dec_err  ? ErrStatus_NotSupported :
+                      rsp_info.nack_det ? ErrStatus_NACK         : trx_rsp_i.err_status;
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -1408,9 +1423,7 @@ module i3c_controller_fsm
     else if (enable_i) begin
       rsp_write_q <= (rsp_post | rsp_write_q) & ~rsp_desc_wready_i;
       if (rsp_post) begin
-        rsp.err_status  <= rsp_info.dec_abt  ? ErrStatus_HCAborted    :
-                           rsp_info.dec_err  ? ErrStatus_NotSupported :
-                           rsp_info.nack_det ? ErrStatus_NACK         : trx_rsp_i.err_status;
+        rsp.err_status  <= rsp_status;
         rsp.tid         <= rsp_info.tid;
         rsp.reserved    <= 'b0;  // Not used; pacify synthesis.
         // TODO(#31304): The reported `DATA_LENGTH` field may presently be incorrect for reads that
@@ -1574,6 +1587,7 @@ module i3c_controller_fsm
   wire ibi_stat_accepted = ibi_stat_wvalid_o & ibi_stat_wready_i;
 
   // Response available to IBI Payload collection?
+  // TODO: This depends on Auto-Command and coalescing behavior now.
   wire ibi_response = (state_q == IBIRxWait) & trx_rvalid_i;  // Single-cycle assertion.
 
   // Capturing an IBI Status Descriptor?
@@ -1672,7 +1686,7 @@ module i3c_controller_fsm
   );
 
   // If we're accepting an IBI, we must read from the associated DAT entry.
-  assign datc_re  = &{datc_req, datc_gnt, ibi_payload, ~ibi_reject};
+  assign datc_re = &{datc_req, datc_gnt, ibi_payload, ~ibi_reject};
 
   // Retain the verdict of a DAT search that was performed as a result of an IBI or CRR winning
   // arbitration or the response to our attempted transfer.
@@ -1711,7 +1725,8 @@ module i3c_controller_fsm
       StopSDR:   bcl_tfr_ststat_o = BCLState_Stop;
       CmdWord:   bcl_tfr_ststat_o = BCLState_HDR;
       TxData:    bcl_tfr_ststat_o = BCLState_Wr;
-      RxData:    bcl_tfr_ststat_o = BCLState_Rd;
+      RxData,
+      RxWait:    bcl_tfr_ststat_o = BCLState_Rd;
       CmdAddr:   bcl_tfr_ststat_o = cmd_attrs.addr_bcst ? (cmd_attrs.rnw ? BCLState_BcastRead
                                                                          : BCLState_BcastWrite)
                                                         : BCLState_Addr;

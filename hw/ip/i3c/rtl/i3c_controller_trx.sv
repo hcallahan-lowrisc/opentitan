@@ -117,7 +117,6 @@ module i3c_controller_trx
     State_Idle            = 7'b00000_1_1,
 
     // --- Basic SDR signaling ---
-    State_Stalling        = 7'b00000_1_0,  // Controller can stall the bus for a while with SCL low.
     State_PreStart        = 7'b00001_1_1,
     State_Start           = 7'b00001_1_0,
     State_Stop            = 7'b00010_1_1,
@@ -126,6 +125,8 @@ module i3c_controller_trx
     State_RepStartHiD     = 7'b00100_1_0,
     State_RepStartHiC     = 7'b00011_1_1,
     State_RepStartLoD     = 7'b00100_1_1,
+    State_StallClkLo      = 7'b11000_1_0,  // Controller can stall the bus for a while with SCL low,
+    State_StallClkHi      = 7'b11000_1_1,  // or high (S/Sr with SDA low, but SDA still high).
 
     // --- Address phases ---
     //
@@ -382,8 +383,6 @@ module i3c_controller_trx
   // - not normal I3C traffic, but useful for testing purposes and for bus recovery.
   wire direct_drive = state_q inside {State_ClkLoDirDrv,   State_ClkHiDirDrv,
                                       State_ClkLoPPDirDrv, State_ClkHiPPDirDrv};
-  // Possible state transition.
-  wire advance = enable_i & phase_end;
 
   // Indications of preantepenultimate, prepenultimate, penultimate and the last bit;
   // these are useful for both the addressing phase and the reception of HDR-DDR words.
@@ -408,18 +407,20 @@ module i3c_controller_trx
   wire sdr_par_bit  = (req_q.req == CReqType_SDRBytes) & penult_bit;
 
   // Target Start request received.
-  assign trx_sreq_o = &{advance, state_q == State_Idle, !sreq_sda_i & !trx_dvalid_i};
+  assign trx_sreq_o = &{phase_end, state_q == State_Idle, !sreq_sda_i & !trx_dvalid_i};
 
   // Any request from the Controller core whilst we're Idle leads to Start signaling.
-  wire starting   = &{advance, state_q == State_Idle, trx_dvalid_i};
+  wire starting   = &{phase_end, state_q == State_Idle, trx_dvalid_i};
   // We must lower SDA for the second part of HDR Restart/SDR Repeated Start signaling.
-  wire restarting = &{advance, state_q inside {State_RepStart, State_RepStartHiD}};
-  // A request is accepted immediately if we were stalled awaiting instruction.
-  wire resuming   = &{state_q == State_Stalling, trx_dvalid_i};
+  wire restarting = &{phase_end, state_q inside {State_RepStart, State_RepStartHiD}};
+  // A request is accepted immediately if we were stalled awaiting instruction, so qualification
+  // with `phase_end` is not required.
+  wire resuming   = &{state_q inside {State_StallClkLo, State_StallClkHi}, trx_dvalid_i};
   // We must lower SDA before we can raise it for STOP signaling.
-  wire pre_stop   = &{advance, state_q == State_PreStop};
+  wire pre_stop   = &{phase_end, state_q == State_PreStop};
   // STOP signaling; SDA raised but SCL still driven low.
-  wire stop       = &{advance, state_q == State_Stop};
+  wire stop       = &{phase_end, state_q == State_Stop};
+
   // Issuing HDR Restart signaling?
   wire hdr_restart = (req_q.req == CReqType_HDRRestart);
   // Issuing HDR Exit signaling?
@@ -502,7 +503,8 @@ module i3c_controller_trx
       // Bit transfer completed, in any mode.
       State_Start,
       State_Stop,
-      State_Stalling,
+      State_StallClkLo,
+      State_StallClkHi,
       State_RepStartLoD,
       State_ArbClkLoIdle,
       State_AddrClkLoHoldD,
@@ -580,7 +582,7 @@ module i3c_controller_trx
     else if (state_q == State_PatternLoD && phase_end && !leave_hdr_exit) sda_d = 1'b1;
     else if (state_q == State_PatternHiD && phase_end) sda_d = leave_targ_rst;  // TODO
     else if (|{starting, restarting, pre_stop, stop}) sda_d = restarting | stop;
-    else if (state_q == State_RepStartHiC) sda_d = 1'b0;
+    else if (state_q == State_RepStartHiC && phase_end) sda_d = 1'b0;
     else if (sdr_ack_handoff) sda_d = sda_i[0];
     else if (sdr_tbit_drive) sda_d = 1'b0;  // We only ever drive it low; open drain signaling.
     else if (tx_advance) begin
@@ -667,13 +669,11 @@ module i3c_controller_trx
   state_e state_next_req;
   always_comb begin
     // These states are persistent; `state_next_req` is always used when `phase_end` is asserted.
-    if (direct_drive) begin
+    if (direct_drive || state_q == State_Idle) begin
       state_next_req = state_q;
     end else begin
-      // The default next state, in the event of not receiving a request, shall be:
-      // - Idle if SCL is high (normally this should only be entered for an inactive bus).
-      // - Stalling if SCL is low.
-      state_next_req = state_q[ST_SCL] ? State_Idle : State_Stalling;
+      // The default next state in the event of not receiving a request, depends on the SCL state.
+      state_next_req = state_q[ST_SCL] ? State_StallClkHi : State_StallClkLo;
     end
 
     // Handle the receive of a new request.
@@ -724,9 +724,10 @@ module i3c_controller_trx
   always_comb begin
     state_d = state_q;
     unique case (state_q)
-      // --- Idle, Stalling and Direct Driving persist until another request is received. ---
+      // --- Idle, StallClkLo/Hi and Direct Driving persist until another request is received. ---
       State_Idle,
-      State_Stalling,
+      State_StallClkLo,
+      State_StallClkHi,
       State_ClkLoDirDrv,
       State_ClkLoPPDirDrv,
       State_ClkHiDirDrv,
@@ -819,6 +820,7 @@ module i3c_controller_trx
       unique case (state_q)
         State_Idle:            phase_cycles = tcas;
         State_Start:           phase_cycles = targ_resetting ? DefTmCyc : trx_dreq_i.tm.tcls;
+        State_RepStartLoD:     phase_cycles = 'b0;
         // SCL low, setup/await data...SCL high next.
         State_ArbClkLoSetupD,
         State_AddrClkLoSetupD,
@@ -839,11 +841,14 @@ module i3c_controller_trx
         State_AddrClkLoHoldD,
         State_ClkLoHoldD,
         State_ClkLoSampleD:    phase_cycles = req_q.tm.tcls;
+        // Stall states shall be exited as soon as possible.
+        State_StallClkLo,
+        State_StallClkHi,
         // Direct-driving of pins under software control; collect new state from FSM on each cycle.
         State_ClkLoDirDrv,
         State_ClkHiDirDrv,
         State_ClkLoPPDirDrv,
-        State_ClkHiPPDirDrv:   phase_cycles = '0;
+        State_ClkHiPPDirDrv:   phase_cycles = 'b0;
         // HDR Exit/Restart signaling requires 2 cycles per state at 50MHz.
         // - covered by the default timing.
         default:               phase_cycles = DefTmCyc;
@@ -1063,8 +1068,7 @@ module i3c_controller_trx
 
         State_RepStartLoD: begin
           if (!targ_reset) begin
-            if (state_next_req == State_AddrClkLoSetupD) sda_drv_d = push_pull();
-            else sda_drv_d = pull_up();
+            sda_drv_d = (state_next_req == State_AddrClkLoSetupD) ? push_pull() : open_drain();
           end
         end
 
@@ -1091,7 +1095,9 @@ module i3c_controller_trx
         State_ClkLoDirDrv,
         State_ClkHiDirDrv,
         State_ClkLoPPDirDrv,
-        State_ClkHiPPDirDrv: begin end
+        State_ClkHiPPDirDrv,
+        State_StallClkLo,
+        State_StallClkHi: begin end
 
         // Handle invalid states; relinquish everything but the pull-up.
         default: sda_drv_d = pull_up();
