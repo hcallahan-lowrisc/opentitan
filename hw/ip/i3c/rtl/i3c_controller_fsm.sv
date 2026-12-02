@@ -1625,12 +1625,16 @@ module i3c_controller_fsm
       end else if (ibi_stat_accepted) begin
         ibi_stat_wvalid_q <= 1'b0;
       end
-      if (ibi_stat_capture) begin
-        ibi_stat_captured_q <= 1'b1;
-        ibi_stat_desc_q     <= mod_stat_desc;
-      end else if (ibi_stat_commit) begin
-        ibi_stat_captured_q <= 1'b0;
+      // Committing takes precedence over capture when they coincide at the end of an IBI
+      // collection; we do not wish to start another descriptor after that.
+      if (ibi_stat_capture | (ibi_stat_commit & !ibi_stat_captured_q)) begin
+        ibi_stat_desc_q <= mod_stat_desc;
+      end
+      if (ibi_stat_commit) begin
         ibi_stat_desc_q.last_status <= ibi_stat_last;
+        ibi_stat_captured_q <= 1'b0;
+      end else if (ibi_stat_capture) begin
+        ibi_stat_captured_q <= 1'b1;
       end
     end
   end
