@@ -1166,7 +1166,7 @@
                 new START, and drive the Target Reset Pattern after each.
               - Drive interrupted and near-miss patterns, and a second pattern with no
                 RSTACT or GETSTATUS between to escalate the reset action.
-              - Enable and disable the reset requests in `RESET_DET_CTRL`.
+              - Enable and disable the reset requests in `RESET_DET_CONTROL`.
               - Apply the patterns with the IP clock running and stopped.
 
             Checking:
@@ -1178,7 +1178,7 @@
               - Only the exact pattern triggers the action. A second pattern with no
                 RSTACT or GETSTATUS between escalates to the Whole Target reset (I3C Basic
                 Section 4.3.9.1); either CCC in between prevents it.
-              - Reset requests leave the IP only when `RESET_DET_CTRL` enables them.
+              - Reset requests leave the IP only when `RESET_DET_CONTROL` enables them.
               - GET RSTACT returns the configured action, or 0x80 when none is set.
               - Check the reset scope and the subsequent addressing and data traffic.
 
@@ -1276,7 +1276,7 @@
                 configuration.
               - Reserved fields read as zero and ignore writes.
               - Each `rw1c` field (e.g. `INTR_STATUS`, `PIO_INTR_STATUS`, `BUFFER_STATUS`,
-                `TARG_PIO_CONTROL.SUSPENDED`) clears only the bits written with 1, and a
+                `TARG_PIO_CONTROL.TX_SUSPENDED`) clears only the bits written with 1, and a
                 `wo` field reads as 0. Fields that read back the Controller state rather
                 than the written value (`HC_CONTROL.BUS_ENABLE`, `RESUME` and `ABORT`)
                 follow HCI Section 7.4.2.
@@ -1480,11 +1480,11 @@
                 attributed to its Virtual Target.
               - An invalid descriptor is rejected when it is next to be sent (`tti.md`,
                 Transmission Descriptors and Maximum Read/Write Length): none of it is sent,
-                `TARG_PIO_CONTROL.SUSPENDED` is set for that Virtual Target, which then
+                `TARG_PIO_CONTROL.TX_SUSPENDED` is set for that Virtual Target, which then
                 NACKs Private Reads, and a transmission outcome event with the descriptor's
                 TID (and a suspension event) is posted if `TX_NOTIFY` (`TX_SUSPEND`) is
                 set. Other Virtual Targets are not affected.
-              - Once software discards the rejected transfer and clears `SUSPENDED`, the
+              - Once software discards the rejected transfer and clears `TX_SUSPENDED`, the
                 next valid descriptor is sent.
               - An Rx overflow sets `TARG_INTR_STATUS.RX_BUFFER_OVF_STAT` or
                 `RX_DESC_OVF_STAT`, and the write completes with status 3 (Rx buffer
@@ -1544,7 +1544,7 @@
             Stimulus:
               - With the IP idle, write and read patterns across the whole buffer through
                 the `BUFFER` window, with byte, half-word and word accesses, paging with
-                `BUFFER_CTRL.SW_ADDR_HI`.
+                `BUFFER_CONTROL.SW_ADDR_HI`.
               - Issue instruction fetches (TL-UL `instr_type` true) to the window, in
                 builds with `SWDirEnIFetch` clear and set.
               - In a build with `SWDirectMsgBuf` clear, read and write the window.
@@ -1570,14 +1570,14 @@
             Verify that data does not leak between transfers, Virtual Targets and roles
             through the message buffer.
 
-            No reset and no `BUFFER_CTRL.CLEAR` clears the contents of the message buffer:
+            No reset and no `BUFFER_CONTROL.CLEAR` clears the contents of the message buffer:
             they reset the queue pointers. The checks are therefore on what leaves the IP,
             on the bus and through the registers.
 
             Stimulus:
               - Fill the Tx queues and buffers of each role and of each Virtual Target with
                 marker data, then apply each reset and buffer clear of `reset_config`,
-                `BUFFER_CTRL.CLEAR`, a change of the queue partitions and a role switch.
+                `BUFFER_CONTROL.CLEAR`, a change of the queue partitions and a role switch.
               - After each, read from the DUT as Target with its Tx buffer empty and partly
                 refilled, through private reads and Direct GET CCCs, and have the DUT as
                 Controller issue reads that the Target agent ends early and writes with
@@ -1654,7 +1654,7 @@
             Verify Target Deepest Sleep and wake-up by the Target Reset detector.
 
             Stimulus:
-              - Enter sleep with `RESET_DET_CTRL` while idle and at permitted busy points.
+              - Enter sleep with `RESET_DET_CONTROL` while idle and at permitted busy points.
               - Stop the IP clock and drive valid and near-miss Target Reset Patterns.
               - Restore the clocks.
               - Power the primary partition down with the detector active, its inputs
