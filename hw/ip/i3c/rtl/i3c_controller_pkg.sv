@@ -54,10 +54,11 @@ package i3c_controller_pkg;
   // the servicing of In-Band Interrupts.
   typedef enum logic [5:0] {
     Inactive,
+    Disabling,
 
-    // --- Bus Idle events ---
-    Idle,
-    Continue,
+    // --- Bus Idle states ---
+    Idle,       // No in-progress transfers; responsive to Start Requests, optional polling.
+    Continue,   // Transfer in progress; not responsive to Start Requests, no polling.
 
     // --- Command/Response Transfers ---
     CmdBegin,   // Reading from Device Address Table when beginning a Command.
@@ -109,7 +110,8 @@ package i3c_controller_pkg;
     CmdDecAbt,  // Command was rejected during Abort handling.
 
     // --- Controller-global Abort state ---
-    Aborted,  // During this state even IBIs are ignored.
+    Aborting,  // Transitioning to `Aborted` in response to `HC_CONTROL`.
+    Aborted,   // During this state even IBIs are ignored.
 
     // Exit from this state occurs only in response to a software reset.
     ErrFatal
@@ -144,7 +146,7 @@ package i3c_controller_pkg;
     CReqType_HDRExit      = 4'b1110,
     // Direct drive of SCL and SDA by software.
     CReqType_DirectDrive  = 4'b1010,
-    // Target Resdet signaling.
+    // Target Reset signaling.
     CReqType_TargetReset  = 4'b1111
   } i3c_ctrl_req_e;
 
@@ -254,6 +256,8 @@ package i3c_controller_pkg;
     logic [DATAddrW-1:0] dev_index;  // Index into the DAT for this command phase.
     logic          [1:0] retry_cnt;  // Number of retries of this command when NACK(s) are received.
     logic  [CmdRepW-1:0] reps_left;  // Repetitions/phases left _after_ the current one.
+    logic                ccc_phase;  // Sending CCC framing information?
+    logic                dat_read;   // Does this phase require a Device Address Table (DAT) read?
   } i3c_ctrl_cmd_attrs_t;
 
   // Stored properties of the current HCI Command Descriptor, and properties preserved from earlier
@@ -289,11 +293,17 @@ package i3c_controller_pkg;
 
     // ----- The remaining fields are only valid if `started` is true. -----
     //
+    // Are we retrying this command, i.e., after one or more NACK response?
+    // TODO(#31304): This is presently not used; requirement anticipated.
+    logic                 retrying;
     // Current DAT index; this advances whilst executing Address Assignment commands.
     logic  [DATAddrW-1:0] dev_index;
-    // Is this the first phase for the current Command Descriptor?
-    logic                 first_phase;
-    // Was the most recent command/phase terminated with Sr rather than P?
+    // Is this the CCC framing phase for the current Command Descriptor?
+    // - it may be skipped if the CCC information is unchanged since the most recent stoP.
+    logic                 ccc_phase;
+    // Was the most recent command/phase terminated with Sr or HDR Restart, rather than P/HDR Exit?
+    // - note that CCC phases may also follow Sr, during regular CCC traffic and _crucially_ when
+    //   issuing DISEC/Auto-Command automatically after an IBI.
     logic                 rep_start;
     // CCC Framing information from the previous command phase.
     logic                 ccc_valid;  // Valid CCC state?
@@ -302,7 +312,7 @@ package i3c_controller_pkg;
     logic           [7:0] defb;
     // Number of retries required for this command when NACK(s) are received.
     logic           [1:0] retry_cnt;
-    // Number of repetitions remaining.
+    // Number of repetitions remaining _after this one_ (i.e., 0 if this is the last).
     // - each repetition is a phase within a Command Descriptor of one of the following types:
     //   - Immediate Data Transfer of Regular Data Transfer implementing Direct Read/Write.
     //   - Combo Transfer.

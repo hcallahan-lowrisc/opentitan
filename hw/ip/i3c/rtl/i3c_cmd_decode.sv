@@ -28,16 +28,10 @@ module i3c_cmd_decode
 ) (
   // No requirement for clock or reset.
 
-  // Is this the first phase of the current transfer?
-  input                             first_phase_i,
-  // Does the current phase follow a repeated start (Sr) rather than stop (P)?
-  input                             rep_start_i,
-
-  // State information about non-initial phases.
-  // - phases after this one, i.e, zero for the final phase.
-  input               [CmdRepW-1:0] reps_left_i,
-  // - DAT index for the current phase.
-  input              [DATAddrW-1:0] dev_index_i,
+  // Current command state.
+  // - some Command Descriptors require multiple processing phases, separated by a repeated start
+  //   (Sr) or HDR Restart; state information from earlier phases must be preserved.
+  input i3c_ctrl_cmd_state_t        cmd_state_i,
 
   // Use the DAT entry to discover Target properties?
   input                             use_dat_i,
@@ -110,7 +104,8 @@ module i3c_cmd_decode
   // - may be trusted only once the `cmd_attr` field has been checked.
   wire hdr_ddr = (cmd_reg_o.mode == XferMode_HDRDDR) & !dev_i2c;
 
-  wire first_phase = first_phase_i & !rep_start_i;
+  // Repeated Starts may separate multiple Command Descriptors when processing HCI commands,
+  // in which case the presence of Sr means that this is not the first phase.
 
   // The decision on the validity of the command must be performed before commencing command
   // dispatch, because the dispatch decision depends upon the validity of certain command fields.
@@ -122,7 +117,7 @@ module i3c_cmd_decode
   //
   // These are important for the dispatch decision, and rejecting invalid commands that would
   // otherwise deadlock the Controller and Driver.
-  always_comb begin
+  always_comb begin : dec_first
     // Is this a Common Command Code transfer?
     unique case (cmd_reg_o.cmd_attr)
       CmdAttr_ImmTransfer,
@@ -169,7 +164,18 @@ module i3c_cmd_decode
       default: init_ok_o = 1'b0;  // Invalid/undefined Command Descriptor types.
     endcase
 
-// TODO: Here we perhaps want to instruct the FSM whether a DAT read is required?
+    // Determine whether a Device Address Table (DAT) read is required;
+    // - Direct CCC/Private Transfer Commands do read from the DAT, addressing one Target/Group.
+    // - Broadcast CCCs do not require a DAT read.
+    // - Internal Control Commands do not require DAT access.
+    unique case (cmd_reg_o.cmd_attr)
+      CmdAttr_InternalCtrl:   cmd_attrs_o.dat_read = 1'b0;
+      // Address Assignment Commands perform multiple DAT reads; using `rep_start` here will
+      // suppress _most_ unnecessary DAT reads during the CCC phase. Superfluous reads are harmless.
+      CmdAttr_AddrAssignment: cmd_attrs_o.dat_read = cmd_state_i.rep_start;
+      // All regular Command Descriptor formats have the `CMD` field in the same place.
+      default: cmd_attrs_o.dat_read = ~(cmd_attrs_o.is_ccc & broadcast_ccc(cmd_reg_o.cmd));
+    endcase
   end
 
   // Is this a CCC Command Descriptor that results in two phases?
@@ -184,7 +190,11 @@ module i3c_cmd_decode
   // Decoding of additional command information may depend upon the current command state and
   // any DAT entry that has just been read.
   // - this logic may assume that the basic validity checks above (`init_ok_o`) have passed.
-  always_comb begin
+  always_comb begin : dec_second
+    logic [9:0] prev_ccc_attribs;
+    logic [9:0] cmd_ccc_attribs;
+    logic ccc_framing_reqd;
+
     // This field specifies the type of the Command Descriptor, and thus determines the validity
     // of all other fields.
     cmd_attrs_o.attr = cmd_reg_o.cmd_attr;  // Same location for ALL Command Descriptors.
@@ -202,7 +212,40 @@ module i3c_cmd_decode
     // Use HDR-DDR mode for this command?
     cmd_attrs_o.ddr  = hdr_ddr;
 
-    // Determine maximum number of retries; this depends upon the device properties as well.
+    // The information about the DEFining Byte (DEFB), if any, must be determined before deciding
+    // whether CCC framing is required.
+    unique case (cmd_reg_o.cmd_attr)
+      // Immediate Data Transfer Command (TCRI 7.1.2.1).
+      CmdAttr_ImmTransfer: begin
+        cmd_attrs_o.has_defb = (cmd_imm_o.dtt > 'h4);
+        cmd_attrs_o.defb     =  cmd_imm_o.data_byte_1;
+      end
+      // Regular Data Transfer Command (TCRI 7.1.2.2).
+      CmdAttr_RegTransfer: begin
+        cmd_attrs_o.has_defb = cmd_reg_o.dbp;
+        cmd_attrs_o.defb     = cmd_reg_o.def_byte;
+      end
+      default: begin
+        cmd_attrs_o.has_defb = 1'b0;
+        cmd_attrs_o.defb     = 8'b0;  // Not needed by default; just avoids latch creation.
+      end
+    endcase
+
+    // Do we need to restart the CCC Framing?
+    // - must restart if CCC, DEFB or presence/absence of DEFB differs from the previous command;
+    //   otherwise the Target(s) shall have retained the framing information.
+    prev_ccc_attribs = {cmd_state_i.has_defb, cmd_state_i.ccc};
+    cmd_ccc_attribs  = {cmd_attrs_o.has_defb, cmd_attrs_o.ccc};
+    ccc_framing_reqd = |{cmd_ccc_attribs ^ prev_ccc_attribs,
+                         // Compare the DEFining Bytes only if present in both.
+                       &{cmd_state_i.has_defb, cmd_attrs_o.defb,
+                         cmd_state_i.defb != cmd_attrs_o.defb},
+                        ~cmd_state_i.ccc_valid};
+    // CCC/DEFB emitted as a separate phase, and it only needs to be emitted if this information
+    // is not yet known to the Target(s) or has changed.
+    cmd_attrs_o.ccc_phase = cmd_attrs_o.is_ccc & ccc_framing_reqd;
+
+    // Determine the maximum number of retries; this depends upon the device properties as well.
     unique case (cmd_reg_o.cmd_attr)
       CmdAttr_ImmTransfer,
       CmdAttr_RegTransfer,
@@ -213,16 +256,18 @@ module i3c_cmd_decode
           if (direct_get(cmd_reg_o.cmd)) begin
             cmd_attrs_o.retry_cnt =
               dat_entry_i.dev_nack_retry_cnt[30] ? dat_entry_i.dev_nack_retry_cnt : 2'b01;
-          end else cmd_attrs_o.retry_cnt = 2'b00;
-        end else cmd_attrs_o.retry_cnt = dat_entry_i.dev_nack_retry_cnt;
+          end else cmd_attrs_o.retry_cnt = 2'b00;  // Including Broadcast CCCs, importantly.
+        end else begin
+          // Private Transfers.
+          cmd_attrs_o.retry_cnt = dat_entry_i.dev_nack_retry_cnt;
+        end
       end
+      // No retrying on Internal Control or Address Assignment Commands.
       default: cmd_attrs_o.retry_cnt = 2'b00;
     endcase
 
     cmd_attrs_o.rnw      = cmd_reg_o.rnw;
     cmd_attrs_o.toc      = cmd_reg_o.toc;
-    cmd_attrs_o.has_defb = 1'b0;
-    cmd_attrs_o.defb     = 8'b0;  // Not needed by default; just avoids latch creation.
     cmd_attrs_o.data_len = 16'b0;
 
     // Index to DAT is at the same position for the majority of Command Descriptors.
@@ -238,8 +283,6 @@ module i3c_cmd_decode
     unique case (cmd_reg_o.cmd_attr)
       // Immediate Data Transfer Command (TCRI 7.1.2.1).
       CmdAttr_ImmTransfer: begin
-        cmd_attrs_o.has_defb = (cmd_imm_o.dtt > 'h4);
-        cmd_attrs_o.defb     =  cmd_imm_o.data_byte_1;
         unique case (cmd_imm_o.dtt)
           // Data length does _not_ include the Defining Byte.
           3'h5, 3'h6, 3'h7: cmd_attrs_o.data_len = 16'(cmd_imm_o.dtt - 3'h5);
@@ -248,8 +291,8 @@ module i3c_cmd_decode
         // A single CCC Command Descriptor may describe two phases.
         if (ccc_dual_phase(cmd_attrs_o)) begin
           // For a dual-phase Command Descriptor, the data transfer occurs in the second phase.
-          cmd_attrs_o.reps_left = CmdRepW'(first_phase); // TODO: 'b1);
-          if (first_phase) begin
+          cmd_attrs_o.reps_left = CmdRepW'(cmd_attrs_o.ccc_phase);
+          if (cmd_attrs_o.ccc_phase) begin
             cmd_attrs_o.data_len = 16'b0;  // Data length _excludes_ the DEFB.
             cmd_attrs_o.rnw      = 1'b0;   // First phase just transmits the CCC and maybe the DEFB.
           end
@@ -261,14 +304,12 @@ module i3c_cmd_decode
 
       // Regular Data Transfer Command (TCRI 7.1.2.2).
       CmdAttr_RegTransfer: begin
-        cmd_attrs_o.has_defb = cmd_reg_o.dbp;
-        cmd_attrs_o.defb     = cmd_reg_o.def_byte;
         cmd_attrs_o.data_len = cmd_reg_o.data_length;
         // A single CCC Command Descriptor may describe two phases.
         if (ccc_dual_phase(cmd_attrs_o)) begin
           // For a dual-phase Command Descriptor, the data transfer occurs in the second phase.
-          cmd_attrs_o.reps_left = CmdRepW'(first_phase); // TODO: 'b1);
-          if (first_phase) begin
+          cmd_attrs_o.reps_left = CmdRepW'(cmd_attrs_o.ccc_phase);
+          if (cmd_attrs_o.ccc_phase) begin
             cmd_attrs_o.data_len = 16'b0;  // Data length _excludes_ the DEFB.
             cmd_attrs_o.rnw      = 1'b0;   // First phase just transmits the CCC and maybe the DEFB.
           end
@@ -286,7 +327,7 @@ module i3c_cmd_decode
         // TODO(#31304). Combo Transfer Commands are declared as unsupported, and not implemented.
         cmd_attrs_o.data_len  = cmd_combo_o.data_length;
         // There are two phases to a Combo Transfer command.
-        cmd_attrs_o.reps_left = CmdRepW'(first_phase);
+        cmd_attrs_o.reps_left = CmdRepW'(cmd_attrs_o.ccc_phase);
         // Not all Transfer mode values are valid/supported, and zero-length transfers are invalid.
         if (!mode_supported(cmd_attrs_o.mode, cmd_attrs_o.i2c) || ~|cmd_combo_o.data_length ||
             &cmd_combo_o.dlp) begin
@@ -305,15 +346,17 @@ module i3c_cmd_decode
         // ENTDAA  - Subsequent phases are predominantly reads, collecting the Target
         //           characteristics, and then transparently changing to a write mid-phase;
         //           we treat this as (predominantly) a _read_ phase.
-        cmd_attrs_o.rnw       = (cmd_attrs_o.ccc == ENTDAA) & !first_phase;
+        cmd_attrs_o.rnw       = (cmd_attrs_o.ccc == ENTDAA) & !cmd_attrs_o.ccc_phase;
         // Describe the Read data length for ENTDAA. SETDASA is simple enough.
-        cmd_attrs_o.data_len  = first_phase ? 16'h0 :
+        cmd_attrs_o.data_len  = cmd_attrs_o.ccc_phase ? 16'h0 :
                   (cmd_attrs_o.ccc == ENTDAA) ? 16'h8 : 16'h1;
-        // The index into the DAT advances for each command phase, and is incremented _before_ use.
-        cmd_attrs_o.dev_index = first_phase ? cmd_daa_o.dev_index : dev_index_i;
+        // The index into the DAT advances for each command phase, and is incremented after use.
+        cmd_attrs_o.dev_index = cmd_attrs_o.ccc_phase ? cmd_daa_o.dev_index
+                                                      : cmd_state_i.dev_index;
         // Number of repetitions left after the current command phase.
         // Note: there's an initial command phase in which no device is accessed.
-        cmd_attrs_o.reps_left = first_phase ? cmd_daa_o.dev_count : reps_left_i;
+        cmd_attrs_o.reps_left = cmd_attrs_o.ccc_phase ? cmd_daa_o.dev_count
+                                                      : cmd_state_i.reps_left;
       end
 
       // Internal Control Command (TCRI 7.1.2.4).
@@ -359,13 +402,13 @@ module i3c_cmd_decode
     // Is this the read phase of an ENTDAA Command Descriptor?
     // - normally ENTDAA is conducted using an Address Assignment Command Descriptor, but to provide
     //   a fallback option, don't rule that out here; use the CCC details directly.
-    entdaa_read = &{cmd_attrs_o.is_ccc, cmd_attrs_o.ccc == ENTDAA, rep_start_i};
+    entdaa_read = &{cmd_attrs_o.is_ccc, cmd_attrs_o.ccc == ENTDAA, cmd_state_i.rep_start};
 
     // Using I3C Broadcast Address to commence a transfer?
     // - do NOT use the I3C Broadcast Address in non-initial phases, for either Private
     //   transfers or CCC handling, except if the latter is ENTDAA.
     cmd_attrs_o.addr_bcst = |{cmd_attrs_o.is_ccc, cmd_attrs_o.ddr, use_bcst_addr_i} &
-                             (!rep_start_i | entdaa_read) & !cmd_attrs_o.i2c;
+                             (!cmd_state_i.rep_start | entdaa_read) & !cmd_attrs_o.i2c;
     // The I3C Broadcast Address is followed by 'W' unless it's an ENTDAA read phase (see above).
     rnw_used = cmd_attrs_o.rnw & (entdaa_read | !cmd_attrs_o.addr_bcst);
 
@@ -376,7 +419,7 @@ module i3c_cmd_decode
     // - it is also important to check the address of a Private Read/Write even though it has been
     //   prefixed by the I3C Broadcast Address.
     // - if this is a Broadcast CCC operation, we have no address to check.
-    if (cmd_attrs_o.is_ccc && broadcast_ccc(cmd_attrs_o.ccc)) begin
+    if ((cmd_attrs_o.is_ccc & broadcast_ccc(cmd_attrs_o.ccc)) | cmd_attrs_o.ccc_phase) begin
       addr_check = Addr_Broadcast;
     end else begin
       addr_check = dynamic_address[6:0];
@@ -428,7 +471,8 @@ module i3c_cmd_decode
   // Signals that the logic does not use (yet).
   // - fields of the shared command state and DAT entry structs that the decoder does not need.
   logic unused_decode_inputs;
-  assign unused_decode_inputs = ^{dat_entry_i.autocmd_hdr_code, dat_entry_i.autocmd_mask,
+  assign unused_decode_inputs = ^{cmd_state_i.started, cmd_state_i.retry_cnt,
+                                  dat_entry_i.autocmd_hdr_code, dat_entry_i.autocmd_mask,
                                   dat_entry_i.autocmd_mode, dat_entry_i.autocmd_value,
                                   dat_entry_i.crr_reject, dat_entry_i.ibi_payload,
                                   dat_entry_i.ibi_reject, dat_entry_i.ring_id, dat_entry_i.ts};

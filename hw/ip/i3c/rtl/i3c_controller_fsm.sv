@@ -211,13 +211,13 @@ module i3c_controller_fsm
 
   // Command state, for the _current_ Command Descriptor; not necessarily from the Command Queue.
   wire use_cmd_auto = (cmd_source != CmdSrc_HCI);
-  wire first_phase  = cmd_state.first_phase | !cmd_state.started;
   // Are the Target properties such as the Dynamic Address to be gleaned from the DAT entry?
   // - Polling and DISEC cannot rely upon a DAT entry; they supply the Target properties directly.
   wire use_dat      = !(cmd_source inside {CmdSrc_DISEC, CmdSrc_Poll});
 
   // State information pertaining to commands that are pending.
-  // Note: since DISEC and Auto-Command are never simultaneously required we could reduce the state.
+  // Note: since DISEC and Auto-Command are never simultaneously required we could reduce the state
+  //       size.
   logic                autocmd_pending;
   logic                autocmd_separate;
   logic [DATAddrW-1:0] autocmd_dat_idx;
@@ -274,7 +274,7 @@ module i3c_controller_fsm
         // dev_index will not be used, because the interrupting Target may be unknown to us.
         cmd_auto.cmd_imm.dtt         = 3'd1;
         cmd_auto.cmd_imm.mode        = XferMode_SDR0;
-         // RnW remains as zero (write).
+        // RnW remains as zero (write), WROC likewise (no response).
         cmd_auto.cmd_imm.toc         = 1'b1;
         cmd_auto.cmd_imm.data_byte_1 = 8'h01 << disec_evt;
       end
@@ -288,6 +288,7 @@ module i3c_controller_fsm
         // dev_index and dtt remain as zero; not required.
         cmd_auto.cmd_reg.mode        = XferMode_SDR0;
         cmd_auto.cmd_reg.rnw         = 1'b1;
+        // WROC remains as zero (no response).
         cmd_auto.cmd_reg.toc         = 1'b1;
         cmd_auto.cmd_reg.data_length = 16'h2;
       end
@@ -329,10 +330,7 @@ module i3c_controller_fsm
   ) u_cmd_decode (
     // Current command state.
     // - for phase-dependent command properties.
-    .first_phase_i  (first_phase),
-    .rep_start_i    (cmd_state.rep_start),
-    .reps_left_i    (cmd_state.reps_left),
-    .dev_index_i    (cmd_state.dev_index),
+    .cmd_state_i    (cmd_state),
 
     // Use the DAT entry to discover Target properties?
     .use_dat_i      (use_dat),
@@ -394,17 +392,6 @@ module i3c_controller_fsm
   assign next_len  = data_last ? 16'b0 : (data_len - 'h4);
   // Data length for the next transfer.
   wire [1:0] dlen = (|(data_len >> 2) ? 2'b11 : (data_len[1:0] - 2'b01));  // Byte(s).
-
-  // Do we need to restart the CCC Framing?
-  // - must restart if CCC, DEFB or presence/absence of DEFB differs from the previous command;
-  //   otherwise the Target(s) shall have retained the framing information.
-  wire [9:0] prev_ccc_attribs = {cmd_state.has_defb, cmd_state.ccc};
-  wire [9:0] cmd_ccc_attribs  = {cmd_attrs.has_defb, cmd_attrs.ccc};
-  wire ccc_framing_reqd = |{cmd_ccc_attribs ^ prev_ccc_attribs,
-                            // Compare the DEFining Bytes only if present in both.
-                          &{cmd_state.has_defb, cmd_attrs.defb, cmd_state.defb != cmd_attrs.defb},
-                           !cmd_state.rep_start,
-                           ~cmd_state.ccc_valid};
 
   // Start thresholds are specified as being 'at least 2^(N+1)' so a right shift here is cheapest.
   // - we can never be starting both Rx and Tx simultaneously, so we employ MUXing here.
@@ -480,6 +467,7 @@ module i3c_controller_fsm
     end else if (sw_reset_i) begin
       autocmd_pending <= 1'b0;
       disec_pending   <= 1'b0;
+      ibirx_is_mdb    <= 1'b0;
     end else if (enable_i) begin
       if (datc_req & datc_gnt) begin
         // Issue DISEC for an IBI or HJ request that is denied:
@@ -525,7 +513,8 @@ module i3c_controller_fsm
   // Command Queue enabled?
   // - software may choose to Run/Stop PIO Command Queue handling at any point.
   // - do not start command processing either when Disabled or when Abort requested.
-  // - note that there are two Abort mechanisms (Controller-global and PIO-local).
+  // - note that there are two Abort mechanisms (Host Controller via `HC_CONTROL`, and PIO-local
+  //   via `PIO_CONTROL`).
   wire cmd_enabled = reg2hw_i.pio_control.enable.q & reg2hw_i.pio_control.rs.q &
                     !reg2hw_i.pio_control.abort.q & !hc_control_i.abort.d;
 
@@ -543,15 +532,16 @@ module i3c_controller_fsm
                         gstate_i == GState_Running};
   // Some command descriptors must be rejected immediately.
   wire cmd_reject   = &{cmd_avail, !cmd_init_ok, !rsp_desc_wfull_i};
-  // If we're aborting, then any command descriptor shall be aborted if it was not rejected above
-  // (commands rejected during stage 1 cannot be trusted as terminators of aborted sequences).
-  // Aborting of command descriptors stops with `TOC` or descriptor exhaustion.
+  // If we're aborting, then any command descriptor shall be aborted if it was not rejected above;
+  // commands rejected during 'stage one' decoding receive `NOT_SUPPORTED` responses.
+  // Aborting of Command Descriptor sequences stops with command rejection, `TOC` on a valid command
+  // descriptor, or descriptor exhaustion.
   wire cmd_abort    = &{cmd_avail, cmd_hci.aborting, !rsp_desc_wfull_i};
   // Controller Abort?
   // - transition into Aborted as soon as possible without generating I3C bus errors.
   wire ctrl_abt_now = (gstate_i == GState_Aborting);
   wire ctrl_abt_clr = (gstate_i != GState_Aborted);
-  // PIO Abort or Controller Abort?
+  // Controller Abort or PIO Abort?
   wire abort_now    = ctrl_abt_now | reg2hw_i.pio_control.abort.q;
   // Disable the Controller?
   wire disable_now  = (gstate_i == GState_Disabling);
@@ -605,16 +595,21 @@ module i3c_controller_fsm
     // Here we need only handle the Command Descriptors that `i3c_cmd_decode` did not reject.
     unique case (cmd_attrs.attr)
       CmdAttr_InternalCtrl: begin
+        // When a Critical Section is in effect (HCI 6.15.1.2), anything Internal Control Command
+        // that is not 'Leave Critical Section' must be rejected.
         unique case (cmd_intn.mipi_cmd)
           // These commands just modify the Controller internal state; no bus activity.
           MIPICmd_NoOp,
           MIPICmd_BroadAddrEnable,
-          MIPICmd_EndXferHDR: dec_state_d = Idle;
+          MIPICmd_EndXferHDR: dec_state_d = cmd_hci.rst_csect ? CmdDecErr : Idle;
           // The Target Reset Pattern command may involve RSTACT CCC handling.
           MIPICmd_TargRstPattern:
             unique case (i3c_reset_op_type_e'(cmd_intn.mipi_reserved[13:12]))
-              RstOpType_Single: dec_state_d = TargRst;
-              default: dec_state_d = Idle;
+              // Entering can be handled instantaneously, unless already entered.
+              RstOpType_RSTACT: dec_state_d = cmd_hci.rst_csect ? CmdDecErr : Idle;
+              RstOpType_Single: dec_state_d = cmd_hci.rst_csect ? CmdDecErr : TargRst;
+              RstOpType_Leave:  dec_state_d = TargRst;
+              default: dec_state_d = CmdDecErr;
             endcase
           // TODO(#31304): The following is not yet implemented.
           MIPICmd_CtrlSDARecovery: dec_state_d = CmdDecErr;
@@ -624,6 +619,7 @@ module i3c_controller_fsm
           default: dec_state_d = CmdDecErr;
         endcase
       end
+      // Normal command decoding.
       default: dec_state_d = (cmd_attrs.ddr & curr_ddr) ? CmdWord :
                                               curr_ddr  ? ExitHDR :
                                     cmd_state.rep_start ? CmdAddr : StartSDR;
@@ -657,23 +653,24 @@ module i3c_controller_fsm
     unique case (state_q)
       // TODO(#31304): We should perhaps wait here for Bus Available or even Bus Idle condition,
       // rather than assume it is safe for us to start up and take control of the I3C bus?
-      Inactive: proceed = 1'b1;  // Transition to Idle only occurs when enabled.
+      Inactive:  proceed = 1'b1;  // Transition to Idle only occurs when enabled.
+      Disabling: proceed = rsp_posted | !rsp_info.pending;
       // We leave the Idle state because command(s) are pending, or because the transceiver has
       // notified us of the Start request of one or more Target(s).
-      Idle:     proceed = |{direct_drive, disable_now, cmd_abort, cmd_reject, cmd_dispatch,
-                            start_request, poll_targets};
+      Idle:      proceed = |{direct_drive, disable_now, cmd_abort, cmd_reject, cmd_dispatch,
+                             start_request, poll_targets};
       // TODO(#31304): Transition to disabled state is not completely clean at present; we must
       // ensure that the transceiver has become inactive, and then issue HDR Exit/Stop signaling
       // as appropriate; the intention is to sit in the 'Continue' state when awaiting another
       // Command Descriptor after Sr/HDR Restart, or transceiver response and posting after
       // a P/HDR Exit. Possibly, two separate states would be more sensible?
-      Continue: proceed = cmd_dispatch;
+      Continue:  proceed = |{cmd_abort, cmd_reject, cmd_dispatch};
 
-      CmdBegin: proceed = 1'b1;  // DAT always available for reads.
+      CmdBegin:  proceed = 1'b1;  // DAT always available for reads.
 
       // We can proceed only as far as the DATCapt state before we're committed to the newly-
       // collected command, which means its predecessor must have completed.
-      DATCapt:  proceed = rsp_posted | !rsp_info.pending;
+      DATCapt:   proceed = rsp_posted | !rsp_info.pending;
 
       // Sending a request to the transceiver logic.
       StartSDR,
@@ -725,7 +722,8 @@ module i3c_controller_fsm
       DirectDrv: proceed = trx_dready_i;
 
       // Controller Abort request; driver involvement is required to exit this state.
-      Aborted:   proceed = direct_drive | ctrl_abt_clr;
+      Aborting:  proceed = rsp_posted | !rsp_info.pending;
+      Aborted:   proceed = |{direct_drive, disable_now, ctrl_abt_clr};
 
       // Transient states are covered here...
       // - CmdDecode, IBIDone.
@@ -742,9 +740,11 @@ module i3c_controller_fsm
     unique case (state_q)
       // --- No activity; can disconnect and disable the Controller logic ---
       Inactive:     state_d = Idle;
+      // --- Disabling; transitioning to `Inactive` ----
+      Disabling:    state_d = Inactive;
       // --- Bus is idle; a command may be available but still awaiting a retry ---
       Idle:         state_d = direct_drive ? DirectDrv :
-                               disable_now ? Inactive  :
+                               disable_now ? Disabling :
                                 cmd_reject ? CmdDecErr :
                                  cmd_abort ? CmdDecAbt :
                               cmd_dispatch ? CmdBegin  :
@@ -772,8 +772,6 @@ module i3c_controller_fsm
       CmdBegin:  state_d = DATCapt;
       DATCapt:   state_d = CmdDecode;
       CmdDecode: state_d = (cmd_dec_err | cmd_addr_blocked) ? CmdDecErr : dec_state_d;
-      // TODO(#31304): Here we need to look ahead and consider whether a bus mode change is required
-      // and, if so, emit IBA and ENTHDR<> _before_ commencing a Private Read/Write transfer.
 
       // HDR Restart.
       // TODO(#31304): The Controller must sit in this state for quite a while if the bus was idle,
@@ -782,6 +780,7 @@ module i3c_controller_fsm
       ExitHDR:   state_d = StopSDR;
       StartSDR:  state_d = CmdArb;
       // Arbitrable Address header allows IBI, CRR and HJ requests to gain control of the I3C bus.
+      // TODO(#31304): If we're having to change into an HDR mode here, the address must be IBA.
       CmdArb:    state_d = WaitArb;
       // The Transceiver informs us of the outcome of the Arbitrable Address Header, and we must
       // respond promptly by sending an ACK/NACK request to the transceiver logic.
@@ -804,7 +803,7 @@ module i3c_controller_fsm
 
       // Awaiting Ack/Nack from the Target/Group.
       WaitAckb: state_d =        trx_arb_i.nack ? StopSDR  :
-          (cmd_attrs.is_ccc & ccc_framing_reqd) ? CCCFrame :
+                            cmd_state.ccc_phase ? CCCFrame :
                     (cmd_attrs.ddr & !curr_ddr) ? EnterDDR :
                 // Start of ENTDAA read phase?
                 (cmd_is_entdaa & cmd_attrs.rnw) ? RxDChar  :
@@ -852,6 +851,7 @@ module i3c_controller_fsm
       DirectDrv:  state_d = direct_drive ? DirectDrv : ExitHDR;
 
       // --- Controller Abort ---
+      Aborting:   state_d = Aborted;
       Aborted:    state_d = direct_drive ? DirectDrv :
                              disable_now ? Inactive  : Idle;
 
@@ -906,17 +906,17 @@ module i3c_controller_fsm
       cmdq_lo_data      <= '0;
       pio_bcst_addr_en  <= 1'b0;
     end else if (sw_reset_i) begin
-      state_q             <= Inactive;
-      i3c_first           <= 1'b1;
-      trans_type          <= TransType_None;
-      bus_state.mode      <= XferMode_SDR0;
-      bus_state.i2c       <= 1'b0;
-      cmdq_lo_valid       <= 1'b0;
-      cmdq_lo_data        <= 'b0;  // Not logically required, just for the HCI `SOFT_RST` action.
-      cmd_source          <= CmdSrc_HCI;
-      cmd_hci             <= 'b0;
-      cmd_state.started   <= 1'b0;
-      pio_bcst_addr_en    <= 1'b0;
+      state_q           <= Inactive;
+      i3c_first         <= 1'b1;
+      trans_type        <= TransType_None;
+      bus_state.mode    <= XferMode_SDR0;
+      bus_state.i2c     <= 1'b0;
+      cmdq_lo_valid     <= 1'b0;
+      cmdq_lo_data      <= 'b0;  // Not logically required, just for the HCI `SOFT_RST` action.
+      cmd_source        <= CmdSrc_HCI;
+      cmd_hci           <= 'b0;
+      cmd_state.started <= 1'b0;
+      pio_bcst_addr_en  <= 1'b0;
     end else if (enable_i) begin
       if (proceed) begin  // The progress of the state machine is conditional.
         unique case (state_q)
@@ -946,13 +946,16 @@ module i3c_controller_fsm
               default:        cmd_state.rx_dest <= RxDest_Null;
             endcase
             if (!cmd_state.started) begin
-              cmd_state.dev_index   <= cmd_attrs.dev_index;
-              cmd_state.reps_left   <= cmd_attrs.reps_left;
-              cmd_state.retry_cnt   <= cmd_attrs.retry_cnt;
+              cmd_state.dev_index <= cmd_attrs.dev_index;
+              cmd_state.reps_left <= cmd_attrs.reps_left;
+              cmd_state.retry_cnt <= cmd_attrs.retry_cnt;
+              // DISEC and Auto-Command transfers occur after a Sr, to ensure that they commence
+              // with a non-Arbitrable Address Header and nothing else can intervene.
+              cmd_state.ccc_phase <= cmd_attrs.ccc_phase;
               // Multiple Command Descriptors may form a single CCC operation; a 'Stop' invalidates
               // the CCC state.
-              cmd_state.first_phase <= !cmd_state.rep_start;
-              cmd_state.ccc_valid   <= cmd_state.ccc_valid & cmd_state.rep_start;
+              cmd_state.ccc_valid <= cmd_state.ccc_valid & cmd_state.rep_start;
+              cmd_state.retrying  <= 1'b0;
             end
             cmd_state.started <= 1'b1;
             // Deferring the `data_len` initialization until this state, where we wait until any
@@ -960,12 +963,19 @@ module i3c_controller_fsm
             // `data_len` directly.
             data_len <= cmd_attrs.data_len;
             if (cmd_attrs.attr == CmdAttr_InternalCtrl) begin
+              // Only the HCI is able to raise Internal Control Commands, but all except the 'Target
+              // Reset Leave' must be rejected whilst in the Critical Section (HCI 6.15.1.2), so
+              // they must have no effect here.
               unique case (cmd_intn.mipi_cmd)
-                MIPICmd_BroadAddrEnable: pio_bcst_addr_en <= cmd_intn.mipi_reserved[12];
+                MIPICmd_BroadAddrEnable: begin
+                  if (!cmd_hci.rst_csect) pio_bcst_addr_en <= cmd_intn.mipi_reserved[12];
+                end
                 MIPICmd_TargRstPattern:
+                  // Operation Type has already been validated.
                   unique case (i3c_reset_op_type_e '(cmd_intn.mipi_reserved[13:12]))
                     RstOpType_RSTACT: cmd_hci.rst_csect <= 1'b1;
-                    default:          cmd_hci.rst_csect <= 1'b0;
+                    RstOpType_Leave:  cmd_hci.rst_csect <= 1'b0;
+                    default: begin end
                   endcase
                 default: begin end
               endcase
@@ -1020,19 +1030,22 @@ module i3c_controller_fsm
           RepStPriv,
           RepStSDR: begin
             cmd_state.rep_start <= 1'b1;
+            cmd_state.ccc_phase <= 1'b0;
             if (trans_type == TransType_Intr) begin
-              if (disec_pending) cmd_source <= CmdSrc_DISEC;
-              else if (autocmd_pending) cmd_source <= CmdSrc_AutoCmd;
+              // To arrive here, either `disc_pending` or `autocmd_pending` must be asserted.
+              cmd_source <= disec_pending ? CmdSrc_DISEC : CmdSrc_AutoCmd;
+              cmd_state.ccc_valid <= 1'b0;
             end
           end
           StopSDR: begin
+            cmd_state.rep_start <= 1'b0;
             // Commands may be retried a programmable number of times; note that we may have
             // responded to a request from a Target between retries of a command that has previously
             // been NACKed, hence the qualification with `trans_type`.
             if ((trans_type == TransType_CmdDesc) & nacked) begin
               cmd_state.retry_cnt <= cmd_state.retry_cnt - |cmd_state.retry_cnt;
+              cmd_state.retrying  <= |cmd_state.retry_cnt;
             end
-            cmd_state.rep_start <= 1'b0;
             // 'Stop' means that the CCC framing will have to be performed again if, for example,
             // we are retrying a transfer because the Target NACKed.
             cmd_state.ccc_valid <= 1'b0;
@@ -1048,10 +1061,10 @@ module i3c_controller_fsm
         unique case (trans_type)
           TransType_CmdDesc: begin
             // In those commands which access multiple DAT entries, the first phase is setup.
-            if (!cmd_state.first_phase) cmd_state.dev_index <= cmd_state.dev_index + 'b1;
+            if (!cmd_state.ccc_phase) cmd_state.dev_index <= cmd_state.dev_index + 'b1;
             // Advance to the next phase, if there is another. If not, this state doesn't matter.
-            cmd_state.reps_left   <= cmd_state.reps_left - 'b1;
-            cmd_state.first_phase <= 1'b0;
+            cmd_state.reps_left <= cmd_state.reps_left - 'b1;
+            cmd_state.ccc_phase <= 1'b0;
           end
           // TODO(#31304): Expecting to handle other types here.
           default: begin end
@@ -1171,16 +1184,9 @@ module i3c_controller_fsm
     end else tx_data = revb(tx_data_pre);
   end
 
-  // Address Assignment Commands perform multiple DAT reads, incrementing the DAT index with each
-  // command decode, so it is pre-decremented. We therefore suppress a read before the first Sr.
-  wire datf_assign_re = (cmd_attrs.attr == CmdAttr_AddrAssignment) & cmd_state.rep_start;
-  // DAT reads are also required, but only for typical non-Broadcast Transfer Commands, from the
-  // HCI or Auto-Command.
-  // - Broadcast CCCs do not require a DAT read.
-  // - Internal Control Commands do not require DAT access.
+  // DAT reads are also required, but not for all phase of all Command Descriptors.
   assign datf_re = &{cmd_source inside {CmdSrc_HCI, CmdSrc_AutoCmd},  // ... not DISEC or Polling.
-                     state_q == CmdBegin, proceed,
-                     datf_assign_re | ~(cmd_is_intn_ctrl | cmd_attrs.brd_ccc)};
+                     state_q == CmdBegin, proceed, cmd_attrs.dat_read};
 
   // Reads from the Device Address Table (DAT) occur for most Commands, but may also occur in
   // response to In-Band Interrupt and Controller-Role Requests.
@@ -1405,7 +1411,7 @@ module i3c_controller_fsm
   // Responses may be dropped for a couple of reasons:
   // - Write transfer succeeded and `WROC` was not set.
   // - Transfer was internally generated (Polling, DISEC or Auto-Command).
-  wire rsp_drop = &{rsp_info.pending, rsp_received,
+  wire rsp_drop = &{rsp_info.pending, trx_rvalid_i,
                     (rsp_success & !rsp_info.wroc) | (cmd_state.rx_dest != RxDest_Buf)};
 
   assign rsp_posted = rsp_desc_wvalid_o & rsp_desc_wready_i;
@@ -1798,9 +1804,6 @@ module i3c_controller_fsm
                              cmd_reg.toc, cmd_reg.wroc, cmd_imm.cmd, cmd_imm.cmd_attr, cmd_imm.cp,
                              cmd_imm.dev_index, cmd_imm.mode, cmd_imm.reserved, cmd_imm.rnw,
                              cmd_imm.tid, cmd_imm.toc, cmd_imm.wroc};
-  // - fields of the HCI Command State that are not yet used.
-  logic unused_cmd_hci;
-  assign unused_cmd_hci = ^{cmd_hci.rst_csect};
   // - Controller Role Requests and DAT cache hits are not handled yet.
   logic unused_ibi_handling;
   assign unused_ibi_handling = ^{crr_reject, datc_hit};

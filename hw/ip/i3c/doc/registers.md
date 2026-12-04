@@ -943,7 +943,7 @@ See `INTERVAL_TIME0` for details.
 | 31:24  |   rw   |   0x0   | TARG_TRX_RST  | Adjustment to the Target Reset timer. Default interval: 5 microseconds. Base weighting: 1 IP clock cycle.                                                                                |
 | 23:16  |   rw   |   0x0   | TE0_RECOV     | Adjustment to the interval after which the Target shall attempt recovery from a Target Error 0 (TE0) condition. Default interval: 60 microseconds. Base weighting: 0x10 IP clock cycles. |
 |  15:8  |   rw   |   0x0   | TARG_BUS_IDLE | Adjustment to the interval of the Target Bus Idle timer. Default interval: 200 microseconds. Base weighting: 0x40 IP clock cycles.                                                       |
-|  7:0   |   rw   |   0x0   | COMMAND_RETRY | Adjustment to the interval after which NACKed commands are retried. Default interval: 800 microseconds. Base weighting: 0x100 IP clock cycles.                                           |
+|  7:0   |   rw   |   0x0   | COMMAND_RETRY | Adjustment to the interval after which NACKed commands are retried. Default interval: 100 microseconds. Base weighting: 0x20 IP clock cycles.                                            |
 
 ## INTERVAL_TIME2
 Interval Timers 2 register.
@@ -999,8 +999,8 @@ Base weighting: 0x1000 IP clock cycles.
 ### INTERVAL_TIME2 . IBI_RETRY
 Adjustment to the interval after which NACKed In-Band Interrupt requests are retried.
 
-Default interval: 800 microseconds.
-Base weighting: 0x100 IP clock cycles.
+Default interval: 100 microseconds.
+Base weighting: 0x20 IP clock cycles.
 
 ## BUS_CONTROL
 Controller Bus Control Register.

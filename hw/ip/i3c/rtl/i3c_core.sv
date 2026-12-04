@@ -1638,19 +1638,16 @@ module i3c_core
 
   // Interval timers driven by the IP block, reporting on timed events related to bus activity or
   // inactivity.
-  // TODO#(31304): The 800us retry interval for a command is particularly questionable; the
-  // specifications do not specify a retry interval and, in general, the transfer cannot be retried
-  // without leaving the bus stalled.
   i3c_timers #(
     .ClkFreq     (ClkFreq),
     .NumTimers   (12),
     .MaxDefaultW (16),
     // Shift distances, in bits, for each software-programmed override interval.
-    .TimerShifts (48'he_0_6_0_0_4_6_8_b_b_c_8),
+    .TimerShifts (48'he_0_6_0_0_4_6_5_b_b_c_5),
     // For each timer, the minimum interval to be measured is specified in microseconds,
     // allocating 16 bits to each timer in turn.
-    //               50000, 1,   150, 1,   5,   60,  200,800us,20ms,20ms,10ms,800us
-    .DefaultInts (192'hc350_0001_0096_0001_0005_003c_00c8_0320_4e20_4e20_2710_0320)
+    //               50000, 1,   150, 1,   5,   60,  200,100us,20ms,20ms,10ms,100us
+    .DefaultInts (192'hc350_0001_0096_0001_0005_003c_00c8_0064_4e20_4e20_2710_0064)
   ) u_timers (
     .clk_i       (clk_i),
     .rst_ni      (rst_ni),

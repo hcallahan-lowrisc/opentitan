@@ -20,15 +20,11 @@ The following [HCI and TCRI features](theory_of_operation.md#supported-hci-and-t
 | Error detection and reporting                                  | Partial         | See [Controller error reporting](#controller-error-reporting).                                                                                                                                                                                                                                | [#31305](https://github.com/lowRISC/opentitan/issues/31305) |
 | Debug Specific Extended Capability (0x0C)                      | Partial         |                                                                                                                                                                                                                                                                                               | [#31307](https://github.com/lowRISC/opentitan/issues/31307) |
 
-### Other Controller features
-
-- [Address blocking](theory_of_operation.md#address-blocking): [`BLOCKED_ADDR`](registers.md#blocked_addr) is present but not yet pervasively enforced ([#31307](https://github.com/lowRISC/opentitan/issues/31307)).
-
 ### Controller error reporting
 
 The [error detection and reporting](theory_of_operation.md#error-detection-and-reporting) of the Controller is incomplete ([#31304](https://github.com/lowRISC/opentitan/issues/31304), [#31305](https://github.com/lowRISC/opentitan/issues/31305)):
 
-- The Controller reports only the error status codes `SUCCESS`, `CRC`, `PARITY`, `NACK` and `NOT_SUPPORTED`.
+- The Controller reports only the error status codes `SUCCESS`, `CRC`, `PARITY`, `NACK`, `HC_ABORTED` and `NOT_SUPPORTED`.
 - The Controller does not detect the Controller Error Types CE0 and CE1.
 - The Controller does not raise the transfer error interrupt and does not halt command processing on an error.
 
