@@ -87,7 +87,7 @@ module i3c_target_trx
   // Diagnostic visibility.
   output              [7:0] trx_state_o,
   output              [3:0] bus_mode_o,
-  output              [6:0] te_o
+  output logic        [6:0] te_o
 );
 
   import i3c_consts_pkg::*;
@@ -441,7 +441,7 @@ module i3c_target_trx
   wire data_bit = (|bit_idx && bit_idx <= 'h8);
   // Indications of pre-penultimate, penultimate and the last bit; these are useful for both
   // the addressing phase and the reception of HDR-DDR words.
-  wire prepen_bit = (bit_idx == BitW'('d2)); // currently unused
+  wire prepen_bit = (bit_idx == BitW'('d2));
   wire penult_bit = (bit_idx == BitW'('d1));
   wire last_bit = ~|bit_idx;
 
@@ -527,7 +527,7 @@ module i3c_target_trx
   // state that we are trying to achieve:
   // - Arbitrable Address headers; we may have lost the arbitration.
   // - Contention on the SDA line, which we need to detect in order to invoke recovery procedures.
-  logic sda_diff;
+  logic sda_mismatch;
 
   logic [3:0] started;
   always_ff @(posedge scl_ni or negedge rst_ni) begin
@@ -583,7 +583,7 @@ module i3c_target_trx
       crc5_pq_emit    <= 1'b0;
       parity_pq_emit  <= 1'b0;
     end else begin
-      sda_pq_mismatch <= sda_diff;
+      sda_pq_mismatch <= {state_q != State_ArbCont, sda_driven, sda_mismatch};
       sda_pq_load     <= sda_nq_load & ddr_mode;
       crc5_pq_emit    <= crc5_nq_emit;
       parity_pq_emit  <= parity_nq_emit;
@@ -640,19 +640,30 @@ module i3c_target_trx
   assign send_ack = &{(state_q == State_ArbCede) || ((state_q == State_ArbCont) & arb_lost),
                        penult_bit, ack_addr};
 
+  // Driver conflict on SDA line, including any mismatch detected during the preceding clock phase
+  // (important for HDR-DDR).
+  wire sda_conflict = sda_pq_mismatch | sda_mismatch;
+
   // Detection of Error Type TE0 (4.3.8.1.1).
-  assign te_o[0]   = &{state_q == State_ArbCede, penult_bit, te0_invalid_addr(addr_recvd)};
-  // TODO(#31333): TE1-TE6 are not yet detected.
-  assign te_o[6:1] = '0;
+  // - these signals are presented as level-sensitive signals into the IP clock domain which is more
+  //   than twice as fast as the SCL signaling; they are sampled on the IP clock and passed through
+  //   rising-edge detectors.
+  // - the signals presented into the IP clock domain come directly from flops to avoid glitches
+  //   being sampled by the asynchronous destination clock.
+  always_ff @(posedge scl_ni or negedge rst_ni) begin
+    if (!rst_ni) te_o <= 7'b0;
+    else begin
+      // TE0: Invalid Broadcast Address.
+      te_o[0] <= &{state_q == State_ArbCede, penult_bit, te0_invalid_addr(addr_recvd)};
+      // TODO(#31333): TE1-TE5 are not yet detected.
+      te_o[6] <= sda_conflict;
+    end
+  end
 
   // CCCs that are not understood shall be NACKed if they are not Broadcasts.
   // TODO(#31337): The NACK 'generation'. There are also some rules about Defining Bytes and payload
   // bytes to be implemented here.
   // nack = ~{broadcast_ccc(ccc_req_i.rdata), supported_direct_ccc(ccc_req_i.rdata)};
-
-  // Arbitration loss or driver conflict on SDA line, including any mismatch detected during the
-  // preceding clock phase (important for HDR-DDR).
-  wire sda_mismatch = sda_pq_mismatch | sda_diff; // TODO: Currently unused
 
   // State advances only on the falling edge of controller-supplied SCL, which represents the
   // reception or transmission of either 1 bit (SDR) or 2 bits (HDR-DDR) per SDA lane.
@@ -1085,8 +1096,8 @@ module i3c_target_trx
     // Propagate the toggle bit to the SCL-falling logic.
     logic sda_out_ptog;
     always_ff @(posedge scl_i or negedge rst_ni) begin
-      if (!rst_ni) sda_out_ptog  <= 1'b0;
-      else if (!transmitting) sda_out_ptog  <= 1'b0;
+      if (!rst_ni) sda_out_ptog <= 1'b0;
+      else if (!transmitting) sda_out_ptog <= 1'b0;
       else sda_out_ptog <= ddr_mode ^ sda_out_ptog;  // Reduce the chance of glitches in SDR mode.
     end
     // SCL-falling logic captures the new toggle bit and switches over to emitting the
@@ -1166,14 +1177,14 @@ module i3c_target_trx
     end
   end
 
-  // Detection of conflict on the SDA line; this detects arbitration loss or a driver conflict with
-  // the Active Controller.
+  // Detection of conflict on the SDA line; this detects driver conflict with another device, but
+  // we must be careful to ignore arbitration loss.
   if (DrvSeparatedEn) begin : gen_sda_driven_sep_drv
     assign sda_driven = (bus_drv_o.sda_pp_en | bus_drv_o.sda_od_en);
   end else begin : gen_sda_driven_vod_drv
     assign sda_driven = bus_drv_o.sda_en;
   end
-  assign sda_diff = &{sda_driven, sda_i != bus_drv_o.sda[0]};
+  assign sda_mismatch = &{state_q != State_ArbCont, sda_driven, sda_i != bus_drv_o.sda[0]};
 
   // -------------------------------- Response to Target core --------------------------------------
 
@@ -1289,10 +1300,10 @@ module i3c_target_trx
       end
     end
   end
-  // - TODO(#31035): HDR Restart is not handled yet.
+
   logic unused_trx_signals;
   assign unused_trx_signals = ^{trx_areq_i.targ_id, trx_areq_i.rdata_nq,
                                 cmd_word.cmd_code, cmd_word.para, capture_all, trans.defb,
-                                trans.has_defb, prepen_bit, sda_mismatch};
+                                trans.has_defb, prepen_bit};
 
 endmodule
