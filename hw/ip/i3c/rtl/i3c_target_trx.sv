@@ -508,7 +508,7 @@ module i3c_target_trx
 
   // Shall we arbitrate on the bus when Start signaling is detected?
   // - Note: arbitration is not permitted following a Repeated Start (Sr).
-  wire arb_reqd = trx_avalid_i;
+  wire arb_reqd = trx_avalid_i & ~trx_aready_o;
 
   // Notification of arbitration win, and/or request for additional IBI payload data.
   // - the MDB, despite its name, is not always present as part of an IBI; if the MDB is present
