@@ -142,6 +142,18 @@ module i3c_target_ccc
   always_comb begin
     rdata_src = RData_UNDEF;  // This covers all of the `default` clauses, and is diagnostic only.
     unique case (ccc)
+      ENTDAA:  // Figure 26.
+        unique case (ccc_req_i.idx)
+          0: rdata_src = RData_PID0;
+          1: rdata_src = RData_PID1;
+          2: rdata_src = RData_PID2;
+          3: rdata_src = RData_PID3;
+          4: rdata_src = RData_PID4;
+          5: rdata_src = RData_PID5;
+          6: rdata_src = RData_BCR;
+          7: rdata_src = RData_DCR;
+          default: begin end
+        endcase
       GETMWL:  // Figure 27.
         unique case (ccc_req_i.idx)
           0: rdata_src = RData_MWL0;
@@ -388,7 +400,6 @@ module i3c_target_ccc
       // Reading from these data sources signals the end of the command.
       RData_MWL1,
       RData_IBI,
-      RData_PID5,
       RData_GETCAP4,
       RData_TGTSTAT1,
       RData_PRECR1,
@@ -410,9 +421,12 @@ module i3c_target_ccc
                           ((ccc_req_i.targ_id < NumTargets) &&
                            !reg2hw_i.targ_char[ccc_req_i.targ_id].bcr.q[2]);
 
-      // These values are read by ENTDAA too, so termination depends upon the CCC received.
+      // The PID is read by `ENTDAA` too, so termination depends upon the CCC received.
+      RData_PID5: rlast = (ccc == GETPID);
+      // Similarly for the BCR value; also read by `ENTDAA`.
       RData_BCR: rlast = (ccc == GETBCR);
-      RData_DCR: rlast = (ccc == GETDCR);
+      // DCR is the final item of read data, whether `GETDCR` or `ENTDAA` is used.
+      RData_DCR: rlast = 1'b1;
 
       // Debugging/diagnostic aid; should never occur, but terminate the Read Transfer rather than
       // stalling the bus with an unbounded response.

@@ -659,7 +659,7 @@ module i3c_target_fsm
     end else if (enable_i & proceed) begin  // The progress of the state machine is conditional.
       state_q <= state_d;
       // We must track the current position within transmitted data, for the CCC decoding to use.
-      ccc_txd_idx <= ccc_tx_start ? 'b1 : (ccc_txd_idx + ccc_unit_ready);
+      ccc_txd_idx <= ccc_tx_start ? 'b0 : (ccc_txd_idx + ccc_unit_ready);
     end
   end
 
@@ -667,7 +667,7 @@ module i3c_target_fsm
   // TODO(#31337): Once basically working, I think we need to re-express this - perhaps with the
   // cooperation of the _trx logic - as additional states to indicate whether we're in a
   // read-prefetching segment, a write segment or a setup segment.
-  wire ccc_rd_prefetch = direct_get(reg_state[TargCR_CCC]) &&
+  wire ccc_rd_prefetch = (direct_get(reg_state[TargCR_CCC]) || reg_state[TargCR_CCC] == ENTDAA) &&
                          (trx_rxd_i.ccc_state inside {CCC_SegAddr, CCC_SegData});
 
   assign ccc_tx_start = &{trx_rvalid_i, trx_rxd_i.sr, ccc_rd_prefetch};
