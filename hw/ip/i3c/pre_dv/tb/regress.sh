@@ -51,7 +51,7 @@ export I3C_CFG=scripts/cfg_send_ibi;$RUN
 export I3C_CFG=scripts/cfg_prn;$RUN
 export I3C_CFG=scripts/cfg_prn_autocmd;$RUN
 # The following cannot yet work... the Target requires completion of ENTDAA support.
-# export I3C_CFG=scripts/cfg_entdaa;$RUN
+export I3C_CFG=scripts/cfg_entdaa;$RUN
 
 # Other miscellaneous functionality.
 export I3C_CFG=scripts/cfg_data_sink;$RUN

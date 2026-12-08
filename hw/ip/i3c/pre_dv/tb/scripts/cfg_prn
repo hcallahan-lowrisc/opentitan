@@ -1,0 +1,96 @@
+// Copyright lowRISC contributors (OpenTitan project).
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+
+// Basic test of Pending Read Notification.
+`i:scripts/ports
+`i:scripts/soc
+// Enable the PIO handling.
+t:tctrl
+w:PIO_CONTROL:f:3
+w:HC_CONTROL:f:8000_0000
+// Enable controller and two Virtual Targets.
+t:ttarg
+w:TARG_CONTROL:f:1
+w:TARG_ENABLE:f:3
+// Write some dummy data into the IBI Data Buffer.
+t:ttarg
+w:IBI_DATA_PORT:f:dead_beef
+w:IBI_DATA_PORT:f:0c0f_fee0
+c:TARG_BUF_STATUS_LEVEL:003e_0000
+// Check that the Tx Descriptor Queues have the expected size.
+c:TARG_TX_QUEUE_STATUS_LEVEL_0:0008_0040
+c:TARG_TX_QUEUE_STATUS_LEVEL_1:0008_0040
+// Queue some Pending Read Notifications (PRNs) at the Virtual Targets.
+// Note: the PRN is intended to be followed immediately by a Tx Descriptor, which is required for
+//       the PRN to be sent. Here we're slightly abusing the mechanism with two PRNs back-to-back.
+// - Use PRN[4] to indicate the VT index, and PRN[3:0] to count 5,6,...
+// - Data lengths are 0,1,1,2 bytes. It is not possible to convey more than 2 bytes.
+// - VT 0 has the highest priorit; this is a rather artificial test case, PRNS will be infrequent
+//   in practice.
+w:TX0_DATA_DESC:f:ca00_0000
+w:TX1_DATA_DESC:f:ea10_00e1
+w:TX0_DATA_DESC:f:cc10_00d2
+w:TX1_DATA_DESC:f:ec20_b4c3
+// Further Tx Descriptors requird to send the second PRN from each VT.
+// - these are just dummy Tx Descriptors that should remain in the queues.
+w:TX0_DATA_DESC:f:0000_0001
+w:TX1_DATA_DESC:f:0000_0001
+// Assign some dynamic addresses, because otherwise nothing will be transmitted; PRNs use the IBI
+// mechanism, which requires a valid dynamic address.
+w:TARG_ADDR_0:f:8047_0000
+w:TARG_ADDR_1:f:8024_0000
+// Wait for transceiver logic to become enabled; neither
+// the Controller nor the Target Core will wait presently.
+UF:6us:TARG_STATUS:20000000:20000000
+t:tctrl
+// We need to create DAT entries, or the PRNs (being IBIs) will not be accepted; we also need to
+// declare the presence of a payload, to receive the MDB. Auto-Command is deactivated.
+// TODO: Perhaps we make this optional on one iteration of two, to test PRN rejection too?
+w:DAT:f:0047_1000
+w:+DAT,4:f:0000_ff00
+w:+DAT,8:f:0024_1000
+w:+DAT,c:f:0000_ff00
+// Issue some Broadcast CCCs (no DAT entry required for Broadcasts).
+// - ENEC INT
+w:COMMAND_QUEUE_PORT:f:c0808001
+w:COMMAND_QUEUE_PORT:f:00000001
+// - DISEC CR
+w:COMMAND_QUEUE_PORT:f:c0808081
+w:COMMAND_QUEUE_PORT:f:00000002
+// - DISEC HJ
+w:COMMAND_QUEUE_PORT:f:c0808081
+w:COMMAND_QUEUE_PORT:f:00000008
+// At this point two PRNs should have been received by the Active Controller.
+// - ENEC CR
+w:COMMAND_QUEUE_PORT:f:c0808001
+w:COMMAND_QUEUE_PORT:f:00000002
+// - ENEC HJ
+w:COMMAND_QUEUE_PORT:f:c0808001
+w:COMMAND_QUEUE_PORT:f:00000008
+// Await completion of the commands.
+uf:100us:QUEUE_STATUS_LEVEL:ff00:0500
+// Check the received IBIs.
+// - zero length PRN from VT 0, but MDB shall be present.
+c:IBI_PORT:0100_8f01
+c:IBI_PORT:0000_00_a5
+// - single-byte PRN from VT 0, plus MDB.
+c:IBI_PORT:0100_8f02
+c:IBI_PORT:0000_d2_a6
+// - single-byte PRN from VT 1, plus MDB.
+c:IBI_PORT:0100_4902
+c:IBI_PORT:0000_e1_b5
+// - two-byte PRN from VT 1, plus MDB.
+c:IBI_PORT:0100_4903
+c:IBI_PORT:00_b4c3_b6
+// Check that no additional data was received.
+c:IBI_PORT:decea5ed
+// Check that all PRNs have been transmitted, but the Tx Descriptors still remain,
+// so 7 free slots rather than 8.
+t:ttarg
+c:TARG_TX_QUEUE_STATUS_LEVEL_0:0007_0040
+c:TARG_TX_QUEUE_STATUS_LEVEL_1:0007_0040
+// Check that nothing has been removed from the IBI Data Buffer.
+c:TARG_BUF_STATUS_LEVEL:003e_0000
+#16
+x
