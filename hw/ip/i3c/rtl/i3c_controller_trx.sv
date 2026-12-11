@@ -442,9 +442,10 @@ module i3c_controller_trx
   wire starting   = &{phase_end, state_q == State_Idle, trx_dvalid_i};
   // We must lower SDA for the second part of HDR Restart/SDR Repeated Start signaling.
   wire restarting = &{phase_end, state_q inside {State_RepStart, State_RepStartHiD}};
-  // A request is accepted immediately if we were stalled awaiting instruction, so qualification
-  // with `phase_end` is not required.
-  wire resuming   = &{state_q inside {State_StallClkLo, State_StallClkHi}, trx_dvalid_i,
+  // A request is accepted as soon as we act upon it if we were stalled awaiting instruction. The
+  // stall state may still be completing the phase of the previous state, and the state changes
+  // only at `phase_end`; a request accepted before that would be lost.
+  wire resuming   = &{phase_end, state_q inside {State_StallClkLo, State_StallClkHi}, trx_dvalid_i,
                       !stall_addr};
   // We must lower SDA before we can raise it for STOP signaling.
   wire pre_stop   = &{phase_end, state_q == State_PreStop};
