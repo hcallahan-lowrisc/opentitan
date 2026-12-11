@@ -117,12 +117,16 @@ module i3c_target_trx
   logic ddr_mode;
   // ... and we must also avoid responding to our own SDA output traffic.
   logic sda_driven;
+  // A (Repeated) START is SDA falling whilst SCL is High, which we can cause ourselves only by
+  // driving SDA Low. Whilst we hold SDA High or release it (e.g. the T-bit, which the Controller may
+  // end with a Repeated START), a falling edge is the Controller's.
+  wire sda_driven_low = sda_driven & !bus_drv_o.sda[0];
 
   // SDR sto(P) detection.
   always_ff @(posedge sda0_clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       stop_det  <= 1'b0;
-    end else if (start_det | rep_start_det) begin
+    end else if (start_det) begin
       stop_det  <= 1'b0;
     end else if (!ddr_mode) begin
       stop_det  <= scl_i;
@@ -137,7 +141,7 @@ module i3c_target_trx
     if (!rst_ni) begin
       rep_start_pre <= 1'b0;
     end else if (!ddr_mode) begin
-      rep_start_pre <= !scl_i & !sda_driven;
+      rep_start_pre <= !scl_i;
     end
   end
 
@@ -147,8 +151,8 @@ module i3c_target_trx
       start_det     <= 1'b0;
       rep_start_det <= 1'b0;
     end else if (!ddr_mode) begin
-      start_det     <= scl_i & !rep_start_pre & !sda_driven;
-      rep_start_det <= scl_i &  rep_start_pre & !sda_driven;
+      start_det     <= scl_i & !rep_start_pre & !sda_driven_low;
+      rep_start_det <= scl_i &  rep_start_pre & !sda_driven_low;
     end
   end
   // The Target core needs informing of Repeated Starts too.
