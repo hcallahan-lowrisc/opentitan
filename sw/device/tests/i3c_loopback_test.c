@@ -66,7 +66,7 @@ static i3c_testutils_ctx_t ctx_targ;
 static uint32_t buf[TEST_BUF_WORDS];
 
 // Verbose diagnostic/debug logging?
-static const bool kLogging = true;
+static const bool kLogging = false;
 
 // TODO: These state structures will probably require more info later,
 // e.g., access to the `i3c_testutils_ctx_t` structure.
@@ -252,10 +252,21 @@ bool test_main(void) {
             &ctx_targ, &rx_desc, buf, TEST_BUF_WORDS, &rx_flags));
       } while (!(rx_flags & kI3CTestUtilsPrivWFlags_Collected));
 
-      // Check the received data matches.
       if (kLogging) {
-        LOG_INFO("rx_desc %x", rx_desc);
+        LOG_INFO("rx_desc: len %u addr 0x%x status %u start %u complete %u",
+                 rx_desc.data_length, rx_desc.address, rx_desc.status,
+                 rx_desc.start, rx_desc.complete);
       }
+      // Check the Rx Descriptor describes the whole transfer, then that the
+      // received data matches.
+      CHECK(rx_desc.status == 0u, "Private Write failed, status %u",
+            rx_desc.status);
+      CHECK(rx_desc.start && rx_desc.complete,
+            "Private Write not collected as a single descriptor");
+      CHECK(rx_desc.address == static_addr, "Unexpected address 0x%x",
+            rx_desc.address);
+      CHECK(rx_desc.data_length == len, "Received %u bytes, expected %u",
+            rx_desc.data_length, len);
       uint32_t lfsr = 1u;
       CHECK_STATUS_OK(prng_check(buf, TEST_BUF_WORDS, &lfsr));
 
@@ -292,8 +303,10 @@ bool test_main(void) {
           i3c_testutils_private_read_setup(&ctx_targ, 0u, &tx_desc, buf));
 
       // Perform a Read Transfer, moving data from the Target to the Controller.
+      uint16_t rxlen = 0u;
       CHECK_STATUS_OK(i3c_testutils_read(&ctx_ctrl, static_addr, &sink, ttx_len,
-                                         mode, NULL));
+                                         mode, &rxlen));
+      CHECK(rxlen == ttx_len, "Read %u bytes, expected %u", rxlen, ttx_len);
 
       // Finalize the I3C access and release all resources.
       CHECK_STATUS_OK(i3c_testutils_fin(&ctx_targ));

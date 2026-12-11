@@ -315,9 +315,13 @@ cc_library(
     deps = [
         "//hw/top:i3c_c_regs",
         "//hw/top_earlgrey/sw/autogen:top_earlgrey",
+        "//sw/device/lib/base:memory",
+        "//sw/device/lib/base:status",
         "//sw/device/lib/dif:i3c",
         "//sw/device/lib/dif:pinmux",
+        "//sw/device/lib/runtime:hart",
         "//sw/device/lib/runtime:ibex",
+        "//sw/device/lib/runtime:log",
         "//sw/device/lib/testing:pinmux_testutils",
         "//sw/device/lib/testing/test_framework:check",
     ],

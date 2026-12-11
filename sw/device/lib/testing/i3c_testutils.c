@@ -4,8 +4,10 @@
 
 #include "sw/device/lib/testing/i3c_testutils.h"
 
+#include "sw/device/lib/base/memory.h"
 #include "sw/device/lib/dif/dif_i3c.h"
 #include "sw/device/lib/runtime/hart.h"
+#include "sw/device/lib/runtime/ibex.h"
 #include "sw/device/lib/testing/test_framework/check.h"
 
 #include "hw/top_earlgrey/sw/autogen/top_earlgrey.h"  // Generated.
@@ -17,7 +19,10 @@
 #define I3C1_BASE_ADDR TOP_EARLGREY_I3C1_BASE_ADDR
 
 // Diagnostic/debugging logging of transfers?
-static const bool logging = true;
+static const bool logging = false;
+
+// Upper bound on the time spent waiting for a single transfer to complete.
+enum { kTransferTimeoutUs = 100 * 1000 };
 
 // Keep the data moving for a Read/Write transfer on the Controller side.
 static void ctrl_data_move(i3c_testutils_ctx_t *ctx);
@@ -311,7 +316,11 @@ status_t i3c_testutils_command_queue(
   status_t status = OK_STATUS();
   if (wait) {
     i3c_testutils_rsp_flags_t flags;
+    ibex_timeout_t timeout = ibex_timeout_init(kTransferTimeoutUs);
     do {
+      if (ibex_timeout_check(&timeout)) {
+        return DEADLINE_EXCEEDED();
+      }
       i3c_testutils_service(ctx);
       status = i3c_testutils_response_collect(ctx, handle, rsp, &flags);
     } while (status_ok(status) && (flags & kI3CTestUtilsRspFlags_Pending));
@@ -553,11 +562,10 @@ static status_t ctrl_transfer(i3c_testutils_ctx_t *ctx, uint8_t addr,
 
   uint8_t dev_index;
   uint8_t tid;
-  status_t res = tid_allocate(ctx, &tid);
-  if (status_ok(res)) {
-    res = dat_addr_lookup(ctx, addr, &dev_index);
-  }
+  TRY(tid_allocate(ctx, &tid));
+  status_t res = dat_addr_lookup(ctx, addr, &dev_index);
   if (!status_ok(res)) {
+    tid_release(ctx, tid);
     return res;
   }
 
@@ -618,6 +626,7 @@ status_t i3c_testutils_read(i3c_testutils_ctx_t *ctx, uint8_t addr,
   memset(&src, 0, sizeof(src));
 
   dif_i3c_rsp_desc_t rsp;
+  memset(&rsp, 0, sizeof(rsp));
   status_t status =
       ctrl_transfer(ctx, addr, &src, sink, nbytes, mode, &rsp, true);
   if (rxlen != NULL) {
@@ -634,6 +643,7 @@ status_t i3c_testutils_write(i3c_testutils_ctx_t *ctx, uint8_t addr,
   memset(&sink, 0, sizeof(sink));
 
   dif_i3c_rsp_desc_t rsp;
+  memset(&rsp, 0, sizeof(rsp));
   status_t status =
       ctrl_transfer(ctx, addr, src, &sink, nbytes, mode, &rsp, false);
   return status_from_rsp(status, &rsp);
@@ -680,7 +690,11 @@ status_t i3c_testutils_private_write_collect(
     // transfers; in general we should move this code into `targ_service` in
     // order to keep both Controller- and Target-side transfers going.
     size_t n = rx_desc->data_length;
+    ibex_timeout_t timeout = ibex_timeout_init(kTransferTimeoutUs);
     while (n > 0) {
+      if (ibex_timeout_check(&timeout)) {
+        return DEADLINE_EXCEEDED();
+      }
       dif_i3c_tti_buf_levels_t buf_levels;
       TRY(dif_i3c_targ_buf_levels_read(&ctx->i3c, &buf_levels));
 
@@ -714,7 +728,7 @@ status_t tid_allocate(i3c_testutils_ctx_t *ctx, uint8_t *ptid) {
       used >>= 1;
       tid++;
     }
-    ctx->tid_next = tid + 1;
+    ctx->tid_next = (tid + 1u) & 0xfu;
   } else {
     // TIDs are normally allocated round-robin.
     ctx->tid_next = (ctx->tid_next + 1) & 0xfu;
