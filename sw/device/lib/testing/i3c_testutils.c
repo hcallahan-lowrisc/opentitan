@@ -4,19 +4,16 @@
 
 #include "sw/device/lib/testing/i3c_testutils.h"
 
+#include "hw/top/dt/i3c.h"
 #include "sw/device/lib/base/memory.h"
 #include "sw/device/lib/dif/dif_i3c.h"
 #include "sw/device/lib/runtime/hart.h"
 #include "sw/device/lib/runtime/ibex.h"
 #include "sw/device/lib/testing/test_framework/check.h"
 
-#include "hw/top_earlgrey/sw/autogen/top_earlgrey.h"  // Generated.
 #include "sw/device/lib/dif/autogen/dif_i3c_autogen.h"
 
 #define MODULE_ID MAKE_MODULE_ID('i', '3', 't')
-
-#define I3C0_BASE_ADDR TOP_EARLGREY_I3C0_BASE_ADDR
-#define I3C1_BASE_ADDR TOP_EARLGREY_I3C1_BASE_ADDR
 
 // Diagnostic/debugging logging of transfers?
 static const bool logging = false;
@@ -107,8 +104,8 @@ static status_t allocate_ranges(i3c_testutils_ctx_t *ctx,
 status_t i3c_testutils_init(i3c_testutils_ctx_t *ctx, unsigned instance,
                             dif_i3c_ctrl_mode_t ctrl_mode,
                             unsigned target_enables, bool use_intr) {
-  uint32_t base_addr = instance ? I3C1_BASE_ADDR : I3C0_BASE_ADDR;
-  TRY(dif_i3c_init(mmio_region_from_addr(base_addr), &ctx->i3c));
+  TRY_CHECK(instance < kDtI3cCount);
+  TRY(dif_i3c_init_from_dt((dt_i3c_t)instance, &ctx->i3c));
 
   // Multiple contexts may be used simultaneously.
   ctx->instance = instance;

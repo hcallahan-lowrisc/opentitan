@@ -12,6 +12,7 @@
 
 #include <assert.h>
 
+#include "hw/top/dt/pinmux.h"
 #include "sw/device/lib/dif/dif_rv_plic.h"
 #include "sw/device/lib/runtime/ibex.h"
 #include "sw/device/lib/runtime/irq.h"
@@ -147,8 +148,7 @@ bool test_main(void) {
 
   // Connect the two I3C instances using the pinmux, and wiring in the test
   // bench.
-  CHECK_DIF_OK(dif_pinmux_init(
-      mmio_region_from_addr(TOP_EARLGREY_PINMUX_BASE_ADDR), &pinmux));
+  CHECK_DIF_OK(dif_pinmux_init_from_dt(kDtPinmux, &pinmux));
   pinmux_testutils_init(&pinmux);
 
   for (dt_i3c_t i3c = 0; i3c < kDtI3cCount; ++i3c) {
