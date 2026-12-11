@@ -1040,6 +1040,8 @@ module i3c_controller_fsm
           RepStSDR: begin
             cmd_state.rep_start <= 1'b1;
             cmd_state.ccc_phase <= 1'b0;
+            // A Private Transfer commenced with the I3C Broadcast Address has ended any CCC.
+            if (state_q == RepStPriv) cmd_state.ccc_valid <= 1'b0;
             if (trans_type == TransType_Intr) begin
               // To arrive here, either `disc_pending` or `autocmd_pending` must be asserted.
               cmd_source <= disec_pending ? CmdSrc_DISEC : CmdSrc_AutoCmd;

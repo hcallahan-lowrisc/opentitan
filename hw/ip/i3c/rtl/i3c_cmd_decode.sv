@@ -394,6 +394,7 @@ module i3c_cmd_decode
     logic [6:0] addr_check;  // The address to be checked.
     logic [6:0] addr_used;   // Address used in the (non-)arbitrable address header.
     logic entdaa_read;
+    logic ccc_end;
     logic rnw_used;
 
     // Unmodified Target/Group address, with parity in the MSB (as per HCI DAT entries).
@@ -404,11 +405,18 @@ module i3c_cmd_decode
     //   a fallback option, don't rule that out here; use the CCC details directly.
     entdaa_read = &{cmd_attrs_o.is_ccc, cmd_attrs_o.ccc == ENTDAA, cmd_state_i.rep_start};
 
+    // Does this SDR Private Transfer follow a Direct CCC after a Repeated Start?
+    // - a CCC ends with either a STOP or a Repeated START and the I3C Broadcast Address (I3C Basic
+    //   v1.2, section 4.3.7.1, Table 15); otherwise the Target(s) take the transfer as a further
+    //   part of the Direct CCC.
+    ccc_end = &{!cmd_attrs_o.is_ccc, !cmd_attrs_o.ddr, cmd_state_i.rep_start,
+                cmd_state_i.ccc_valid, !broadcast_ccc(cmd_state_i.ccc)};
+
     // Using I3C Broadcast Address to commence a transfer?
     // - do NOT use the I3C Broadcast Address in non-initial phases, for either Private
-    //   transfers or CCC handling, except if the latter is ENTDAA.
-    cmd_attrs_o.addr_bcst = |{cmd_attrs_o.is_ccc, cmd_attrs_o.ddr, use_bcst_addr_i} &
-                             (!cmd_state_i.rep_start | entdaa_read) & !cmd_attrs_o.i2c;
+    //   transfers or CCC handling, except if the latter is ENTDAA, or to end a Direct CCC.
+    cmd_attrs_o.addr_bcst = (|{cmd_attrs_o.is_ccc, cmd_attrs_o.ddr, use_bcst_addr_i} &
+                             (!cmd_state_i.rep_start | entdaa_read) | ccc_end) & !cmd_attrs_o.i2c;
     // The I3C Broadcast Address is followed by 'W' unless it's an ENTDAA read phase (see above).
     rnw_used = cmd_attrs_o.rnw & (entdaa_read | !cmd_attrs_o.addr_bcst);
 
