@@ -6873,28 +6873,24 @@ opentitan_test(
     srcs = [
         "i3c_loopback_test.c",
     ],
-    exec_env = dicts.add(
-        EARLGREY_TEST_ENVS,
-        EARLGREY_SILICON_OWNER_ROM_EXT_ENVS,
-    ),
-    fpga = fpga_params(
-        test_cmd = """
-            --bootstrap="{firmware}"
-        """
-#       test_harness = "//sw/host/tests/chip/i2c_target",
-    ),
-    silicon = silicon_params(
-        test_cmd = """
-            --bootstrap="{firmware}"
-        """
-#       test_harness = "//sw/host/tests/chip/i2c_target",
-    ),
+    # The two I3C instances are joined only by the DV testbench (see the
+    # `i3c_loopback_mode` build mode in chip_sim_cfg.hjson).
+    exec_env = {
+        "//hw/top_earlgrey:sim_dv": None,
+    },
     deps = [
         "//hw/top/dt",
         "//sw/device/lib/dif:i3c",
+        "//sw/device/lib/dif:pinmux",
         "//sw/device/lib/dif:rv_plic",
+        "//sw/device/lib/runtime:ibex",
+        "//sw/device/lib/runtime:irq",
+        "//sw/device/lib/runtime:log",
+        "//sw/device/lib/runtime:print",
         "//sw/device/lib/testing:i3c_testutils",
-        "//sw/device/lib/testing/test_framework:ottf_main"
+        "//sw/device/lib/testing:pinmux_testutils",
+        "//sw/device/lib/testing/test_framework:check",
+        "//sw/device/lib/testing/test_framework:ottf_main",
     ],
 )
 

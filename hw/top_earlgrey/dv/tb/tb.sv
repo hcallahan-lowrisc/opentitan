@@ -112,8 +112,6 @@ module tb;
 
   bind chip_earlgrey_asic chip_if chip_if();
 
-`define I3C_LOOPBACK
-
 `ifdef DISABLE_ROM_INTEGRITY_CHECK
   chip_earlgrey_asic #(
     // This is to be used carefully, and should never be on for synthesis.
