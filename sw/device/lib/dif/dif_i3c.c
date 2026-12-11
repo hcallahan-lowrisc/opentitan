@@ -232,7 +232,7 @@ dif_result_t dif_i3c_ctrl_configure(const dif_i3c_t *i3c,
 // Configure a Virtual Target.
 dif_result_t dif_i3c_targ_configure(const dif_i3c_t *i3c, unsigned idx,
                                     const dif_i3c_targ_config_t *cfg) {
-  if (i3c == NULL) {
+  if (i3c == NULL || cfg == NULL || idx >= I3C_NUM_VIRT_TARGETS) {
     return kDifBadArg;
   }
 
@@ -267,10 +267,7 @@ dif_result_t dif_i3c_targ_state(const dif_i3c_t *i3c,
   }
 
   // TODO: Read TARG_STATUS register and return.
-  //  mmio_region_read32(i3c->base_addr, I3C_TARG_STATUS_OFFSET);
-  //  if (bitfield_bit32_read(
-
-  return kDifOk;
+  return kDifUnavailable;
 }
 
 // Set the operation mode of the Controller.
@@ -280,24 +277,37 @@ dif_result_t dif_i3c_ctrl_mode_set(const dif_i3c_t *i3c,
     return kDifBadArg;
   }
 
+  uint32_t enable_init;
+  bool bus_enable;
   switch (mode) {
     case kI3CCtrlMode_Disabled:
-      mmio_region_write32(i3c->base_addr, I3C_STBY_CR_CONTROL_REG_OFFSET,
-                          0u << 30);
-      mmio_region_write32(i3c->base_addr, I3C_HC_CONTROL_REG_OFFSET, 0u);
+      enable_init = 0u;
+      bus_enable = false;
       break;
     case kI3CCtrlMode_Active:
-      mmio_region_write32(i3c->base_addr, I3C_STBY_CR_CONTROL_REG_OFFSET,
-                          1u << 30);
-      mmio_region_write32(i3c->base_addr, I3C_HC_CONTROL_REG_OFFSET, 1u << 31);
+      enable_init = 1u;
+      bus_enable = true;
       break;
     case kI3CCtrlMode_Standby:
-      mmio_region_write32(i3c->base_addr, I3C_STBY_CR_CONTROL_REG_OFFSET,
-                          2u << 30);
+      enable_init = 2u;
+      bus_enable = false;
       break;
     default:
       return kDifBadArg;
   }
+
+  // Preserve the other fields of both registers.
+  uint32_t stby_cr =
+      mmio_region_read32(i3c->base_addr, I3C_STBY_CR_CONTROL_REG_OFFSET);
+  stby_cr = bitfield_field32_write(
+      stby_cr, I3C_STBY_CR_CONTROL_STBY_CR_ENABLE_INIT_FIELD, enable_init);
+  mmio_region_write32(i3c->base_addr, I3C_STBY_CR_CONTROL_REG_OFFSET, stby_cr);
+
+  uint32_t hc_ctrl =
+      mmio_region_read32(i3c->base_addr, I3C_HC_CONTROL_REG_OFFSET);
+  hc_ctrl =
+      bitfield_bit32_write(hc_ctrl, I3C_HC_CONTROL_BUS_ENABLE_BIT, bus_enable);
+  mmio_region_write32(i3c->base_addr, I3C_HC_CONTROL_REG_OFFSET, hc_ctrl);
 
   return kDifOk;
 }
@@ -641,10 +651,10 @@ dif_result_t dif_i3c_targ_data_recv(const dif_i3c_t *i3c, uint32_t *buf,
 dif_result_t dif_i3c_targ_desc_ibi_send(const dif_i3c_t *i3c,
                                         const dif_i3c_tti_ibi_status_t *desc,
                                         const uint32_t *data, uint16_t nbytes) {
-  if (desc == NULL || data == NULL) {
+  if (i3c == NULL || desc == NULL || (data == NULL && nbytes != 0u)) {
     return kDifBadArg;
   }
-  if (data) {
+  if (nbytes != 0u) {
     dif_result_t res = dif_i3c_queue_raw_write(i3c, kDifI3CQueueIBIData,
                                                (uint8_t *)data, nbytes);
     if (res != kDifOk) {
@@ -862,7 +872,7 @@ static bool group_invalid(dif_i3c_intr_group_t grp) {
 // Return the current status of the interrupts within a group.
 dif_result_t dif_i3c_intr_status_get(const dif_i3c_t *i3c,
                                      dif_i3c_interrupts_t *status) {
-  if (status == NULL || group_invalid(status->group)) {
+  if (i3c == NULL || status == NULL || group_invalid(status->group)) {
     return kDifBadArg;
   }
   status->interrupts = mmio_region_read32(
@@ -873,7 +883,7 @@ dif_result_t dif_i3c_intr_status_get(const dif_i3c_t *i3c,
 // Clear a set of interrupts within a group.
 dif_result_t dif_i3c_intr_status_clear(const dif_i3c_t *i3c,
                                        const dif_i3c_interrupts_t *clear) {
-  if (clear == NULL || group_invalid(clear->group)) {
+  if (i3c == NULL || clear == NULL || group_invalid(clear->group)) {
     return kDifBadArg;
   }
   mmio_region_write32(i3c->base_addr, (ptrdiff_t)intr_regs[clear->group].status,
@@ -886,7 +896,7 @@ dif_result_t dif_i3c_intr_status_enable_get(const dif_i3c_t *i3c,
                                             dif_i3c_interrupts_t *enables) {
   // There is no STATUS_ENABLE register for the Standby Controller Interrupt
   // group.
-  if (enables == NULL || group_invalid(enables->group) ||
+  if (i3c == NULL || enables == NULL || group_invalid(enables->group) ||
       intr_regs[enables->group].status_en == ~0u) {
     return kDifBadArg;
   }
@@ -900,7 +910,7 @@ dif_result_t dif_i3c_intr_status_enable_set(
     const dif_i3c_t *i3c, const dif_i3c_interrupts_t *enables) {
   // There is no STATUS_ENABLE register for the Standby Controller Interrupt
   // group.
-  if (enables == NULL || group_invalid(enables->group) ||
+  if (i3c == NULL || enables == NULL || group_invalid(enables->group) ||
       intr_regs[enables->group].status_en == ~0u) {
     return kDifBadArg;
   }
@@ -913,7 +923,7 @@ dif_result_t dif_i3c_intr_status_enable_set(
 // Return the current interrupt signal enables for a group.
 dif_result_t dif_i3c_intr_signal_enable_get(const dif_i3c_t *i3c,
                                             dif_i3c_interrupts_t *enables) {
-  if (enables == NULL || group_invalid(enables->group)) {
+  if (i3c == NULL || enables == NULL || group_invalid(enables->group)) {
     return kDifBadArg;
   }
   enables->interrupts = mmio_region_read32(
@@ -924,7 +934,7 @@ dif_result_t dif_i3c_intr_signal_enable_get(const dif_i3c_t *i3c,
 // Set the interrupt signal enables for a group.
 dif_result_t dif_i3c_intr_signal_enable_set(
     const dif_i3c_t *i3c, const dif_i3c_interrupts_t *enables) {
-  if (enables == NULL || group_invalid(enables->group)) {
+  if (i3c == NULL || enables == NULL || group_invalid(enables->group)) {
     return kDifBadArg;
   }
   mmio_region_write32(i3c->base_addr,
@@ -936,7 +946,7 @@ dif_result_t dif_i3c_intr_signal_enable_set(
 // Return the 'force interrupt' signals for a group.
 dif_result_t dif_i3c_intr_force_get(const dif_i3c_t *i3c,
                                     dif_i3c_interrupts_t *force) {
-  if (force == NULL || group_invalid(force->group)) {
+  if (i3c == NULL || force == NULL || group_invalid(force->group)) {
     return kDifBadArg;
   }
   force->interrupts = mmio_region_read32(
@@ -947,7 +957,7 @@ dif_result_t dif_i3c_intr_force_get(const dif_i3c_t *i3c,
 // Set the 'force interrupt' signals for a group.
 dif_result_t dif_i3c_intr_force_set(const dif_i3c_t *i3c,
                                     const dif_i3c_interrupts_t *force) {
-  if (force == NULL || group_invalid(force->group)) {
+  if (i3c == NULL || force == NULL || group_invalid(force->group)) {
     return kDifBadArg;
   }
   mmio_region_write32(i3c->base_addr, (ptrdiff_t)intr_regs[force->group].force,
