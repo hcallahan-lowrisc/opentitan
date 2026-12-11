@@ -58,7 +58,10 @@ DIFS = {
     "gpio": {},
     "hmac": {},
     "i2c": {},
-    "i3c": {},
+    "i3c": {
+        # TODO: add dif_i3c_unittest.cc.
+        "no_ut": True,
+    },
     "keymgr_dpe": {},
     "kmac": {},
     "lc_ctrl": {},

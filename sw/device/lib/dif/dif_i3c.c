@@ -70,6 +70,14 @@ static dif_result_t dif_i3c_queue_raw_read(const dif_i3c_t *i3c,
                                            dif_i3c_queue_t id, uint8_t *dst,
                                            uint16_t dst_len);
 
+// Structures that describe hardware layouts.
+static_assert(sizeof(dif_i3c_dat_entry_t) == 8u, "DAT entry size");
+static_assert(sizeof(dif_i3c_dct_entry_t) == 16u, "DCT entry size");
+static_assert(sizeof(dif_i3c_tti_ibi_status_t) == 4u, "IBI status size");
+static_assert(sizeof(dif_i3c_tti_async_evt_t) == 4u, "Async event size");
+static_assert(sizeof(dif_i3c_intr_stby_cr_t) == 4u, "STBY_CR intr size");
+static_assert(sizeof(dif_i3c_intr_targ_t) == 4u, "TARG intr size");
+
 // Dummy `SIZE_VAL` field access for use with the TTI queues/buffers.
 #define I3C_NO_SIZE_VAL_FIELD ((bitfield_field32_t){.mask = 0u, .index = 0})
 
@@ -538,11 +546,13 @@ dif_result_t dif_i3c_buffer_thld_set(const dif_i3c_t *i3c,
   uint32_t ctrl = bitfield_field32_write(
       0u, I3C_DATA_BUFFER_THLD_CTRL_TX_BUF_THLD_FIELD, thlds->tx_buf_thld);
   ctrl = bitfield_field32_write(
-      ctrl, I3C_DATA_BUFFER_THLD_CTRL_TX_BUF_THLD_FIELD, thlds->rx_buf_thld);
-  ctrl = bitfield_field32_write(
-      ctrl, I3C_DATA_BUFFER_THLD_CTRL_TX_BUF_THLD_FIELD, thlds->tx_start_thld);
-  ctrl = bitfield_field32_write(
-      ctrl, I3C_DATA_BUFFER_THLD_CTRL_TX_BUF_THLD_FIELD, thlds->rx_start_thld);
+      ctrl, I3C_DATA_BUFFER_THLD_CTRL_RX_BUF_THLD_FIELD, thlds->rx_buf_thld);
+  ctrl = bitfield_field32_write(ctrl,
+                                I3C_DATA_BUFFER_THLD_CTRL_TX_START_THLD_FIELD,
+                                thlds->tx_start_thld);
+  ctrl = bitfield_field32_write(ctrl,
+                                I3C_DATA_BUFFER_THLD_CTRL_RX_START_THLD_FIELD,
+                                thlds->rx_start_thld);
   mmio_region_write32(i3c->base_addr, I3C_DATA_BUFFER_THLD_CTRL_REG_OFFSET,
                       ctrl);
   return kDifOk;
@@ -572,7 +582,7 @@ dif_result_t dif_i3c_ctrl_desc_ibi_recv(const dif_i3c_t *i3c,
   if (i3c == NULL || desc == NULL) {
     return kDifBadArg;
   }
-  return dif_i3c_queue_raw_read(i3c, kDifI3CQueueIBIDesc, (uint8_t *)desc,
+  return dif_i3c_queue_raw_read(i3c, kDifI3CQueueIBI, (uint8_t *)desc,
                                 sizeof(*desc));
 }
 
@@ -581,8 +591,7 @@ dif_result_t dif_i3c_ctrl_data_ibi_recv(const dif_i3c_t *i3c, uint32_t *buf,
   if (i3c == NULL || buf == NULL) {
     return kDifBadArg;
   }
-  return dif_i3c_queue_raw_read(i3c, kDifI3CQueueIBIData, (uint8_t *)buf,
-                                nbytes);
+  return dif_i3c_queue_raw_read(i3c, kDifI3CQueueIBI, (uint8_t *)buf, nbytes);
 }
 
 dif_result_t dif_i3c_targ_send(const dif_i3c_t *i3c, unsigned id,

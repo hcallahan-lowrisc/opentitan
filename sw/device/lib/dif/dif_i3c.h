@@ -311,7 +311,7 @@ typedef struct __attribute__((packed)) dif_i3c_dat_entry {
  */
 typedef struct __attribute__((packed)) dif_i3c_dct_entry {
   uint32_t pid_hi;
-  uint8_t pid_lo;
+  uint16_t pid_lo;
   unsigned : 16;
   uint8_t dcr;
   uint8_t bcr;
@@ -455,16 +455,16 @@ typedef struct __attribute__((packed)) dif_i3c_tti_rx_desc {
 typedef struct __attribute__((packed)) dif_i3c_tti_ibi_status {
   uint8_t data_length;
   unsigned tid : 4;
-  unsigned t_c1_preload : 12;
-  unsigned targ_id : 1;
-  unsigned : 6;
+  unsigned mdb : 8;
+  unsigned targ_id : 2;
+  unsigned : 9;
   unsigned wroc : 1;
 } dif_i3c_tti_ibi_status_t;
 
 // TODO: This should be a union of multiple packed structures.
 typedef struct __attribute__((packed)) dif_i3c_tti_async_evt {
-  unsigned code : 4;
   unsigned info : 28;
+  unsigned code : 4;
 } dif_i3c_tti_async_evt_t;
 
 /**
@@ -542,7 +542,7 @@ typedef struct __attribute__((packed)) dif_i3c_intr_stby_cr {
   unsigned acr_handoff_ok_primed : 1;
   unsigned acr_handoff_err_fail : 1;
   unsigned acr_handoff_err_m3 : 1;
-  unsigned : 5;
+  unsigned : 6;
   unsigned crr_response : 1;
   unsigned stby_cr_dyn_addr : 1;
   unsigned stby_cr_accept_nacked : 1;
@@ -553,7 +553,7 @@ typedef struct __attribute__((packed)) dif_i3c_intr_stby_cr {
   unsigned ccc_param_modified : 1;
   unsigned ccc_unhandled_nack : 1;
   unsigned ccc_fatal_rstdaa_err : 1;
-  unsigned : 13;
+  unsigned : 12;
 } dif_i3c_intr_stby_cr_t;
 
 // Target-side (TTI) interrupts.
@@ -1222,5 +1222,9 @@ dif_result_t dif_i3c_intr_force_set(const dif_i3c_t *i3c,
 OT_WARN_UNUSED_RESULT
 dif_result_t dif_i3c_cmd_data_length(const dif_i3c_cmd_desc_t *cmd,
                                      uint16_t *len);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif  // __cplusplus
 
 #endif  // OPENTITAN_SW_DEVICE_LIB_DIF_DIF_I3C_H_
