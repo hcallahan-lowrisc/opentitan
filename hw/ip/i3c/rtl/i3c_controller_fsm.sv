@@ -1056,6 +1056,13 @@ module i3c_controller_fsm
             if ((trans_type == TransType_CmdDesc) & nacked) begin
               cmd_state.retry_cnt <= cmd_state.retry_cnt - |cmd_state.retry_cnt;
               cmd_state.retrying  <= |cmd_state.retry_cnt;
+              // The STOP ends the CCC, so a Direct CCC that is retried after its Target NACKed must
+              // start again with its framing (S 7E/W CCC [DEFB] Sr DA/RnW).
+              // (Only Direct GET CCCs are given retries.)
+              if (&{|cmd_state.retry_cnt, ~cmd_state.ccc_phase, cmd_attrs.is_ccc}) begin
+                cmd_state.ccc_phase <= 1'b1;
+                cmd_state.reps_left <= cmd_state.reps_left + 'b1;
+              end
             end
             // 'Stop' means that the CCC framing will have to be performed again if, for example,
             // we are retrying a transfer because the Target NACKed.
