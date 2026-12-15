@@ -6868,31 +6868,41 @@ opentitan_test(
     ],
 )
 
-opentitan_test(
-    name = "i3c_loopback_test",
-    srcs = [
-        "i3c_loopback_test.c",
-    ],
-    # The two I3C instances are joined only by the DV testbench (see the
-    # `i3c_loopback_mode` build mode in chip_sim_cfg.hjson).
-    exec_env = {
-        "//hw/top_earlgrey:sim_dv": None,
-    },
-    deps = [
-        "//hw/top/dt",
-        "//sw/device/lib/dif:i3c",
-        "//sw/device/lib/dif:pinmux",
-        "//sw/device/lib/dif:rv_plic",
-        "//sw/device/lib/runtime:ibex",
-        "//sw/device/lib/runtime:irq",
-        "//sw/device/lib/runtime:log",
-        "//sw/device/lib/runtime:print",
-        "//sw/device/lib/testing:i3c_testutils",
-        "//sw/device/lib/testing:pinmux_testutils",
-        "//sw/device/lib/testing/test_framework:check",
-        "//sw/device/lib/testing/test_framework:ottf_main",
-    ],
-)
+# The same loopback test, transferring in each I3C mode.
+_I3C_LOOPBACK_MODES = {
+    "sdr": "kDifI3CCmdMode_SDR0",
+    "hdr_ddr": "kDifI3CCmdMode_HDRDDR",
+}
+
+[
+    opentitan_test(
+        name = "i3c_loopback_{}_test".format(name),
+        srcs = [
+            "i3c_loopback_test.c",
+        ],
+        copts = ["-DI3C_LOOPBACK_MODE={}".format(mode)],
+        # The two I3C instances are joined only by the DV testbench (see the
+        # `i3c_loopback_mode` build mode in chip_sim_cfg.hjson).
+        exec_env = {
+            "//hw/top_earlgrey:sim_dv": None,
+        },
+        deps = [
+            "//hw/top/dt",
+            "//sw/device/lib/dif:i3c",
+            "//sw/device/lib/dif:pinmux",
+            "//sw/device/lib/dif:rv_plic",
+            "//sw/device/lib/runtime:ibex",
+            "//sw/device/lib/runtime:irq",
+            "//sw/device/lib/runtime:log",
+            "//sw/device/lib/runtime:print",
+            "//sw/device/lib/testing:i3c_testutils",
+            "//sw/device/lib/testing:pinmux_testutils",
+            "//sw/device/lib/testing/test_framework:check",
+            "//sw/device/lib/testing/test_framework:ottf_main",
+        ],
+    )
+    for name, mode in _I3C_LOOPBACK_MODES.items()
+]
 
 _STATUS_REPORT_TEST_MSG = "\r\n".join([
     ".*ottf_main.c:.* Status reported by the test:",

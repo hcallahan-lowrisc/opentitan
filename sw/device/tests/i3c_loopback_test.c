@@ -44,7 +44,12 @@ static_assert(kDtI3cCount >= 1, "This test expects at least one I3C block.");
  * Configuration settings for this test.
  */
 static const uint8_t static_addr = 0x1bu;
-static const dif_i3c_cmd_mode_t mode = kDifI3CCmdMode_HDRDDR;
+// Transfer mode, set by each build of this test (i3c_loopback_sdr_test,
+// i3c_loopback_hdr_ddr_test).
+#ifndef I3C_LOOPBACK_MODE
+#error "Build with I3C_LOOPBACK_MODE set to a dif_i3c_cmd_mode_t value."
+#endif
+static const dif_i3c_cmd_mode_t mode = I3C_LOOPBACK_MODE;
 
 /**
  * Interrupt access.

@@ -785,9 +785,18 @@
       en_run_modes: ["sw_test_mode_test_rom"]
     }
     {
-      name: chip_sw_i3c_loopback
+      name: chip_sw_i3c_loopback_sdr
       build_mode: "i3c_loopback_mode"
-      sw_images: ["//sw/device/tests:i3c_loopback_test:1:new_rules"]
+      sw_images: ["//sw/device/tests:i3c_loopback_sdr_test:1:new_rules"]
+      en_run_modes: ["sw_test_mode_test_rom"]
+      run_opts: ["+uart_idx=0", "+sw_test_timeout_ns=30_000_000"]
+      run_timeout_mins: 120
+      reseed: 1
+    }
+    {
+      name: chip_sw_i3c_loopback_hdr_ddr
+      build_mode: "i3c_loopback_mode"
+      sw_images: ["//sw/device/tests:i3c_loopback_hdr_ddr_test:1:new_rules"]
       en_run_modes: ["sw_test_mode_test_rom"]
       run_opts: ["+uart_idx=0", "+sw_test_timeout_ns=30_000_000"]
       run_timeout_mins: 120
